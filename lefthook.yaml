@@ -18,10 +18,10 @@ pre-commit:
     - rebase
 
   commands:
-    knip:
+    fallow:
       glob: '{package.json,**/package.json,pnpm-lock.yaml}'
       priority: 1
-      run: pnpm exec knip --no-config-hints
+      run: pnpm run fallow --quiet
 
     ls-lint:
       priority: 1
@@ -39,22 +39,22 @@ pre-commit:
       run: pnpm install
       stage_fixed: true
 
-    eslint:
+    esclint:
       exclude:
         - pnpm-lock.yaml
         - vendor/**
-      glob: '*.{js,mjs,cjs,ts,mts,cts,yml,yaml,json,toml}'
+      glob: '*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,vue,astro,yml,yaml,json,jsonc,json5,toml}'
       priority: 4
-      run: pnpm exec eslint --no-warn-ignored --fix {staged_files}
+      run: pnpm exec esclint --fix {staged_files}
       stage_fixed: true
 
-    prettier:
+    oxfmt:
       exclude:
         - pnpm-lock.yaml
         - vendor/**
-      glob: '*.{js,mjs,cjs,ts,mts,cts,yml,yaml,json,md}'
+      glob: '*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,vue,astro,yml,yaml,json,jsonc,json5,toml,md,mdx,html,css,scss,less}'
       priority: 5
-      run: pnpm exec prettier --no-error-on-unmatched-pattern --ignore-unknown --write {staged_files}
+      run: pnpm exec oxfmt --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
 
     build:

@@ -1,8 +1,8 @@
-/* eslint-disable unicorn/consistent-function-scoping */
+/* oxlint-disable unicorn/consistent-function-scoping */
 import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 
-import { canonicalize } from './index'
+import { canonicalize } from './index.ts'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -144,8 +144,9 @@ describe('symbol-primitive-vs-symbol-object-asymmetry', () => {
 
   it('symbol-object-serialises-as-empty-object-at-root', () => {
     // Object(Symbol()) is non-callable, no recognised data slot → SerializeJSONObject → "{}".
-    expect(canonicalize(Object(Symbol('asym')))).toEqual('{}')
-    expect(JSON.stringify(Object(Symbol('asym')))).toEqual('{}')
+    const input: object = new Object(Symbol('asym'))
+    expect(canonicalize(input)).toEqual('{}')
+    expect(JSON.stringify(input)).toEqual('{}')
   })
 
   it('symbol-primitive-becomes-null-in-array', () => {
@@ -154,8 +155,9 @@ describe('symbol-primitive-vs-symbol-object-asymmetry', () => {
   })
 
   it('symbol-object-serialises-as-empty-object-in-array', () => {
-    expect(canonicalize([Object(Symbol('asym'))])).toEqual('[{}]')
-    expect(JSON.stringify([Object(Symbol('asym'))])).toEqual('[{}]')
+    const input: unknown[] = [new Object(Symbol('asym'))]
+    expect(canonicalize(input)).toEqual('[{}]')
+    expect(JSON.stringify(input)).toEqual('[{}]')
   })
 
   it('symbol-primitive-is-omitted-as-object-property-value', () => {
@@ -165,7 +167,7 @@ describe('symbol-primitive-vs-symbol-object-asymmetry', () => {
   })
 
   it('symbol-object-is-present-as-object-property-value', () => {
-    const input: Record<string, unknown> = { keep: 1, wrap: Object(Symbol('asym')) }
+    const input: Record<string, unknown> = { keep: 1, wrap: new Object(Symbol('asym')) }
     expect(canonicalize(input)).toEqual('{"keep":1,"wrap":{}}')
     expect(JSON.stringify(input)).toEqual('{"keep":1,"wrap":{}}')
   })
@@ -277,11 +279,11 @@ describe('bidirectional-undefined-parity', () => {
     { label: 'non-empty-string', factory: () => 'hello' },
     { label: 'empty-object', factory: () => ({}) },
     { label: 'empty-array', factory: () => [] },
-    { label: 'number-wrapper', factory: () => new Number(3) },
-    { label: 'string-wrapper', factory: () => new String('x') },
-    { label: 'boolean-wrapper-true', factory: () => new Boolean(true) },
-    { label: 'boolean-wrapper-false', factory: () => new Boolean(false) },
-    { label: 'symbol-object', factory: (): unknown => Object(Symbol('x')) },
+    { label: 'number-wrapper', factory: (): unknown => new Object(3) },
+    { label: 'string-wrapper', factory: (): unknown => new Object('x') },
+    { label: 'boolean-wrapper-true', factory: (): unknown => new Object(true) },
+    { label: 'boolean-wrapper-false', factory: (): unknown => new Object(false) },
+    { label: 'symbol-object', factory: (): unknown => new Object(Symbol('x')) },
     { label: 'date-valid', factory: () => new Date(Date.UTC(2024, 0, 1)) },
     { label: 'map', factory: () => new Map([[1, 2]]) },
     { label: 'set', factory: () => new Set([1]) },
@@ -318,10 +320,8 @@ describe('symbol-keyed-properties-produce-string-not-undefined', () => {
 
   it('object-with-mixed-string-and-symbol-keys-omits-symbol-keys', () => {
     const sym = Symbol('hidden')
-    const input = Object.assign(Object.create(null) as Record<string | symbol, unknown>, {
-      [sym]: 'no',
-      visible: 'yes',
-    })
+    const input = { [sym]: 'no', visible: 'yes' }
+    Object.setPrototypeOf(input, null)
     expect(canonicalize(input)).toEqual('{"visible":"yes"}')
     expectParity(input)
   })

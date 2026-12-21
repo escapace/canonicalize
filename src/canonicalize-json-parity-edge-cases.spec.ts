@@ -1,8 +1,7 @@
-/* eslint-disable unicorn/consistent-function-scoping */
 import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 
-import { canonicalize } from './index'
+import { canonicalize } from './index.ts'
 
 describe('json-parity-edge-cases', () => {
   describe('tojson-key-invocation-semantics', () => {
@@ -64,7 +63,7 @@ describe('json-parity-edge-cases', () => {
 
     it('accepts-cross-realm-tojson-functions', () => {
       const context = vm.createContext({})
-      // eslint-disable-next-line typescript/no-unsafe-assignment
+      // oxlint-disable-next-line typescript/no-unsafe-assignment
       const value = vm.runInContext('({ toJSON(){ return {a:1} } })', context)
 
       expect(canonicalize(value)).toEqual('{"a":1}')
@@ -149,13 +148,13 @@ describe('json-parity-edge-cases', () => {
     it('recursively-serializes-object-and-array-return-values', () => {
       const asObject = {
         toJSON() {
-          // eslint-disable-next-line perfectionist/sort-objects
+          // oxlint-disable-next-line perfectionist/sort-objects
           return { b: 2, a: 1 }
         },
       }
       const asArray = {
         toJSON() {
-          // eslint-disable-next-line perfectionist/sort-objects
+          // oxlint-disable-next-line perfectionist/sort-objects
           return ['z', { y: 2, x: 1 }]
         },
       }
@@ -170,7 +169,7 @@ describe('json-parity-edge-cases', () => {
           return 2n
         },
       }
-      expect(() => canonicalize(value)).toThrowError(TypeError)
+      expect(() => canonicalize(value)).toThrow(TypeError)
     })
 
     it('propagates-exceptions-thrown-inside-tojson', () => {
@@ -180,19 +179,19 @@ describe('json-parity-edge-cases', () => {
         },
       }
 
-      expect(() => canonicalize(value)).toThrowError('boom')
+      expect(() => canonicalize(value)).toThrow('boom')
     })
   })
 
   describe('bigint-corner-cases', () => {
     it('throws-for-bigint-as-root-object-property-and-array-element', () => {
-      expect(() => canonicalize(2n)).toThrowError(TypeError)
-      expect(() => canonicalize({ x: 2n })).toThrowError(TypeError)
-      expect(() => canonicalize([2n])).toThrowError(TypeError)
+      expect(() => canonicalize(2n)).toThrow(TypeError)
+      expect(() => canonicalize({ x: 2n })).toThrow(TypeError)
+      expect(() => canonicalize([2n])).toThrow(TypeError)
     })
 
     it('throws-for-bigint-wrapper-objects', () => {
-      expect(() => canonicalize(Object(2n))).toThrowError(TypeError)
+      expect(() => canonicalize(new Object(2n))).toThrow(TypeError)
     })
 
     it('supports-bigint-serialization-in-root-array-object-contexts-when-bigint-prototype-tojson-is-defined', () => {
@@ -223,16 +222,9 @@ describe('json-parity-edge-cases', () => {
   describe('object-property-inclusion-rules', () => {
     it('serializes-only-own-enumerable-string-keyed-properties', () => {
       const symbolKey = Symbol('s')
-      const proto = { inherited: 1 }
-      const value = Object.create(proto) as {
-        [key: symbol]: number
-        visible: number
-        hidden?: number
-      }
-
-      Object.defineProperty(value, 'visible', { enumerable: true, value: 2 })
+      const value = { [symbolKey]: 4, visible: 2 }
+      Object.setPrototypeOf(value, { inherited: 1 })
       Object.defineProperty(value, 'hidden', { enumerable: false, value: 3 })
-      value[symbolKey] = 4
 
       expect(canonicalize(value)).toEqual('{"visible":2}')
     })
@@ -244,12 +236,12 @@ describe('json-parity-edge-cases', () => {
         },
       }
 
-      expect(() => canonicalize(value)).toThrowError('getter failed')
+      expect(() => canonicalize(value)).toThrow('getter failed')
     })
 
     it.fails('matches-json-stringify-ordering-for-integer-like-object-keys', () => {
       // JSON.stringify follows Object.keys ordering for integer index keys.
-      // eslint-disable-next-line perfectionist/sort-objects
+      // oxlint-disable-next-line perfectionist/sort-objects
       expect(canonicalize({ 2: 'b', 10: 'a' })).toEqual('{"2":"b","10":"a"}')
     })
 
@@ -279,7 +271,8 @@ describe('json-parity-edge-cases', () => {
 
   describe('array-specific-edge-cases', () => {
     it('serializes-sparse-holes-as-null', () => {
-      const input = new Array(2)
+      const input: unknown[] = []
+      input.length = 2
       expect(canonicalize(input)).toEqual('[null,null]')
     })
 
@@ -289,8 +282,7 @@ describe('json-parity-edge-cases', () => {
     })
 
     it('ignores-non-index-array-properties', () => {
-      const input = [1] as { extra?: number } & number[]
-      input.extra = 2
+      const input = Object.assign([1], { extra: 2 })
       expect(canonicalize(input)).toEqual('[1]')
     })
 
@@ -303,7 +295,7 @@ describe('json-parity-edge-cases', () => {
 
   describe('number-string-encoding-edge-cases', () => {
     it('serializes-nan-infinity-infinity-as-null', () => {
-      expect(canonicalize([NaN, Infinity, -Infinity])).toEqual('[null,null,null]')
+      expect(canonicalize([Number.NaN, Infinity, -Infinity])).toEqual('[null,null,null]')
     })
 
     it('serializes-0-as-0', () => {
@@ -311,54 +303,50 @@ describe('json-parity-edge-cases', () => {
     })
 
     it('escapes-lone-surrogates-with-unicode-escapes', () => {
-      expect(canonicalize('\uD800')).toEqual('"\\ud800"')
-      expect(canonicalize('\uDEAD')).toEqual('"\\udead"')
+      expect(canonicalize('\uD800')).toEqual(String.raw`"\ud800"`)
+      expect(canonicalize('\uDEAD')).toEqual(String.raw`"\udead"`)
     })
 
     it('escapes-control-characters-and-quote-backslash', () => {
-      expect(canonicalize('\b\t\n\f\r\\"')).toEqual('"\\b\\t\\n\\f\\r\\\\\\""')
+      expect(canonicalize('\b\t\n\f\r\\"')).toEqual(String.raw`"\b\t\n\f\r\\\""`)
     })
   })
 
   describe('built-ins-and-wrappers', () => {
     it('unboxes-number-string-boolean-wrappers', () => {
-      expect(canonicalize(new Number(3))).toEqual('3')
-      expect(canonicalize(new String('x'))).toEqual('"x"')
-      expect(canonicalize(new Boolean(false))).toEqual('false')
+      expect(canonicalize(new Object(3))).toEqual('3')
+      expect(canonicalize(new Object('x'))).toEqual('"x"')
+      expect(canonicalize(new Object(false))).toEqual('false')
     })
 
     it('applies-symbol-toprimitive-for-number-string-wrappers-as-json-stringify-does', () => {
-      const numberWrapper = new Number(3) as {
-        [Symbol.toPrimitive]?: (hint: string) => number
-      }
-      numberWrapper[Symbol.toPrimitive] = () => 7
+      const numberWrapper: object = new Object(3)
+      Object.assign(numberWrapper, { [Symbol.toPrimitive]: () => 7 })
 
-      const stringWrapper = new String('x') as {
-        [Symbol.toPrimitive]?: (hint: string) => string
-      }
-      stringWrapper[Symbol.toPrimitive] = () => 'y'
+      const stringWrapper: object = new Object('x')
+      Object.assign(stringWrapper, { [Symbol.toPrimitive]: () => 'y' })
 
       expect(canonicalize(numberWrapper)).toEqual('7')
       expect(canonicalize(stringWrapper)).toEqual('"y"')
     })
 
     it('propagates-symbol-toprimitive-errors-for-number-string-wrappers', () => {
-      const numberWrapper = new Number(3) as {
-        [Symbol.toPrimitive]?: () => never
-      }
-      numberWrapper[Symbol.toPrimitive] = () => {
-        throw new Error('number primitive boom')
-      }
+      const numberWrapper: object = new Object(3)
+      Object.assign(numberWrapper, {
+        [Symbol.toPrimitive]() {
+          throw new Error('number primitive boom')
+        },
+      })
 
-      const stringWrapper = new String('x') as {
-        [Symbol.toPrimitive]?: () => never
-      }
-      stringWrapper[Symbol.toPrimitive] = () => {
-        throw new Error('string primitive boom')
-      }
+      const stringWrapper: object = new Object('x')
+      Object.assign(stringWrapper, {
+        [Symbol.toPrimitive]() {
+          throw new Error('string primitive boom')
+        },
+      })
 
-      expect(() => canonicalize(numberWrapper)).toThrowError('number primitive boom')
-      expect(() => canonicalize(stringWrapper)).toThrowError('string primitive boom')
+      expect(() => canonicalize(numberWrapper)).toThrow('number primitive boom')
+      expect(() => canonicalize(stringWrapper)).toThrow('string primitive boom')
     })
 
     it('does-not-treat-symbol-tostringtag-spoofed-objects-as-boxed-primitives', () => {
@@ -436,8 +424,8 @@ describe('json-parity-edge-cases', () => {
     })
 
     it('throws-for-bigint-typed-arrays', () => {
-      expect(() => canonicalize(new BigInt64Array([1n]))).toThrowError(TypeError)
-      expect(() => canonicalize(new BigUint64Array([1n]))).toThrowError(TypeError)
+      expect(() => canonicalize(new BigInt64Array([1n]))).toThrow(TypeError)
+      expect(() => canonicalize(new BigUint64Array([1n]))).toThrow(TypeError)
     })
   })
 
@@ -445,7 +433,7 @@ describe('json-parity-edge-cases', () => {
     it('throws-typeerror-for-direct-cycles', () => {
       const value: { self?: unknown } = {}
       value.self = value
-      expect(() => canonicalize(value)).toThrowError(TypeError)
+      expect(() => canonicalize(value)).toThrow(TypeError)
     })
 
     it('throws-typeerror-for-indirect-cycles', () => {
@@ -453,7 +441,7 @@ describe('json-parity-edge-cases', () => {
       const b: { a?: unknown } = {}
       a.b = b
       b.a = a
-      expect(() => canonicalize(a)).toThrowError(TypeError)
+      expect(() => canonicalize(a)).toThrow(TypeError)
     })
   })
 })

@@ -1,12 +1,9 @@
-/* eslint-disable perfectionist/sort-intersection-types */
-/* eslint-disable perfectionist/sort-object-types */
-/* eslint-disable perfectionist/sort-objects */
-/* eslint-disable perfectionist/sort-switch-case */
-/* eslint-disable perfectionist/sort-union-types */
+/* oxlint-disable perfectionist/sort-object-types */
+/* oxlint-disable perfectionist/sort-objects */
 import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 
-import { canonicalize } from './index'
+import { canonicalize } from './index.ts'
 
 type Bucket =
   | 'array'
@@ -43,6 +40,22 @@ type TypedArrayVariant = 'bigint64' | 'biguint64' | 'float64' | 'uint8'
 
 type Descriptor =
   | {
+      readonly description: string
+      readonly kind: 'symbol-object'
+    }
+  | {
+      readonly description: string
+      readonly kind: 'symbol'
+    }
+  | {
+      readonly entries: Array<{
+        readonly key: string
+        readonly value: Descriptor
+      }>
+      readonly includeHidden: boolean
+      readonly kind: 'object'
+    }
+  | {
       readonly kind: 'array'
       readonly includeExtra: boolean
       readonly items: Descriptor[]
@@ -53,11 +66,11 @@ type Descriptor =
       readonly value: string
     }
   | {
-      readonly kind: 'boolean'
+      readonly kind: 'boolean-wrapper'
       readonly value: boolean
     }
   | {
-      readonly kind: 'boolean-wrapper'
+      readonly kind: 'boolean'
       readonly value: boolean
     }
   | {
@@ -81,30 +94,18 @@ type Descriptor =
       readonly kind: 'null'
     }
   | {
-      readonly kind: 'number'
-      readonly value: number
-    }
-  | {
       readonly kind: 'number-wrapper'
       readonly throwOnPrimitive: boolean
       readonly toPrimitive: number | null
       readonly value: number
     }
   | {
-      readonly entries: Array<{
-        readonly key: string
-        readonly value: Descriptor
-      }>
-      readonly includeHidden: boolean
-      readonly kind: 'object'
+      readonly kind: 'number'
+      readonly value: number
     }
   | {
       readonly kind: 'raw-json'
       readonly text: string
-    }
-  | {
-      readonly kind: 'string'
-      readonly value: string
     }
   | {
       readonly kind: 'string-wrapper'
@@ -113,12 +114,8 @@ type Descriptor =
       readonly value: string
     }
   | {
-      readonly description: string
-      readonly kind: 'symbol'
-    }
-  | {
-      readonly description: string
-      readonly kind: 'symbol-object'
+      readonly kind: 'string'
+      readonly value: string
     }
   | {
       readonly kind: 'tojson-object'
@@ -129,7 +126,7 @@ type Descriptor =
     }
   | {
       readonly kind: 'typed-array'
-      readonly values: number[] | string[]
+      readonly values: number[]
       readonly variant: TypedArrayVariant
     }
   | {
@@ -143,12 +140,12 @@ interface FailureDetails {
 
 type SerializerOutcome =
   | {
-      readonly kind: 'success'
-      readonly output: string | undefined
-    }
-  | {
       readonly errorName: string
       readonly kind: 'throw'
+    }
+  | {
+      readonly kind: 'success'
+      readonly output: string | undefined
     }
 
 const HAS_RAW_JSON_SUPPORT =
@@ -168,7 +165,6 @@ const CORPUS_DESCRIPTORS: Descriptor[] = [
     value: 'x',
   },
   {
-    kind: 'array',
     includeExtra: true,
     items: [
       {
@@ -176,6 +172,7 @@ const CORPUS_DESCRIPTORS: Descriptor[] = [
         value: 1,
       },
     ],
+    kind: 'array',
     length: 3,
   },
   {
@@ -282,11 +279,11 @@ function simplifyDescriptor(descriptor: Descriptor): Descriptor[] {
 
   switch (descriptor.kind) {
     case 'array': {
-      candidates.push({ kind: 'array', includeExtra: false, items: [], length: 0 })
+      candidates.push({ includeExtra: false, items: [], kind: 'array', length: 0 })
       if (descriptor.items.length > 0) {
         candidates.push({
           ...descriptor,
-          items: descriptor.items.slice(0, descriptor.items.length - 1),
+          items: descriptor.items.slice(0, -1),
           length: Math.min(descriptor.length, descriptor.items.length - 1),
         })
 
@@ -298,6 +295,23 @@ function simplifyDescriptor(descriptor: Descriptor): Descriptor[] {
           }
         })
       }
+      return candidates
+    }
+
+    case 'number': {
+      if (descriptor.value !== 0) {
+        candidates.push({ kind: 'number', value: 0 })
+      }
+      return candidates
+    }
+
+    case 'number-wrapper': {
+      candidates.push({
+        kind: 'number-wrapper',
+        value: 0,
+        toPrimitive: null,
+        throwOnPrimitive: false,
+      })
       return candidates
     }
 
@@ -320,13 +334,6 @@ function simplifyDescriptor(descriptor: Descriptor): Descriptor[] {
       return candidates
     }
 
-    case 'number': {
-      if (descriptor.value !== 0) {
-        candidates.push({ kind: 'number', value: 0 })
-      }
-      return candidates
-    }
-
     case 'string': {
       if (descriptor.value.length > 0) {
         candidates.push({ kind: 'string', value: '' })
@@ -334,22 +341,12 @@ function simplifyDescriptor(descriptor: Descriptor): Descriptor[] {
       return candidates
     }
 
-    case 'number-wrapper': {
-      candidates.push({
-        kind: 'number-wrapper',
-        value: 0,
-        toPrimitive: null,
-        throwOnPrimitive: false,
-      })
-      return candidates
-    }
-
     case 'string-wrapper': {
       candidates.push({
         kind: 'string-wrapper',
-        value: '',
-        toPrimitive: null,
         throwOnPrimitive: false,
+        toPrimitive: null,
+        value: '',
       })
       return candidates
     }
@@ -369,7 +366,7 @@ function simplifyDescriptor(descriptor: Descriptor): Descriptor[] {
       if (descriptor.values.length > 0) {
         candidates.push({
           ...descriptor,
-          values: descriptor.values.slice(0, descriptor.values.length - 1),
+          values: descriptor.values.slice(0, -1),
         })
       }
       return candidates
@@ -429,28 +426,17 @@ function deepEqualIgnoringObjectOrder(left: unknown, right: unknown): boolean {
   }
 
   if (typeof left === 'object' && left !== null && typeof right === 'object' && right !== null) {
-    const leftRecord = left as Record<string, unknown>
-    const rightRecord = right as Record<string, unknown>
-    const leftKeys = Object.keys(leftRecord).sort()
-    const rightKeys = Object.keys(rightRecord).sort()
+    const leftEntries: Array<[string, unknown]> = Object.entries(left)
+    const rightEntries = new Map<string, unknown>(Object.entries(right))
 
-    if (leftKeys.length !== rightKeys.length) {
+    if (leftEntries.length !== rightEntries.size) {
       return false
     }
 
-    for (let index = 0; index < leftKeys.length; index += 1) {
-      if (leftKeys[index] !== rightKeys[index]) {
-        return false
-      }
-    }
-
-    for (const key of leftKeys) {
-      if (!deepEqualIgnoringObjectOrder(leftRecord[key], rightRecord[key])) {
-        return false
-      }
-    }
-
-    return true
+    return leftEntries.every(
+      ([key, value]) =>
+        rightEntries.has(key) && deepEqualIgnoringObjectOrder(value, rightEntries.get(key)),
+    )
   }
 
   return false
@@ -482,28 +468,32 @@ function assertCanonicalKeyOrder(value: unknown): void {
     return
   }
 
-  const record = value as Record<string, unknown>
-  const keys = Object.keys(record)
+  const keys = Object.keys(value)
 
   // JSON.parse reorders array-index keys before other keys. When that happens,
   // parsed object key order cannot be used to validate canonical serialized order.
   if (!keys.some((key) => isArrayIndexKey(key))) {
-    const sorted = [...keys].sort()
+    const sorted = keys.toSorted()
 
     if (JSON.stringify(keys) !== JSON.stringify(sorted)) {
       throw new Error(`keys are not canonical-sorted: ${JSON.stringify(keys)}`)
     }
   }
 
-  Object.values(record).forEach((item) => {
+  Object.values(value).forEach((item: unknown) => {
     assertCanonicalKeyOrder(item)
   })
+}
+
+function functionValue(): boolean {
+  return true
 }
 
 function buildValue(descriptor: Descriptor): unknown {
   switch (descriptor.kind) {
     case 'array': {
-      const value: unknown[] = new Array(descriptor.length)
+      const value: unknown[] = []
+      value.length = descriptor.length
       descriptor.items.forEach((item, index) => {
         if (index < descriptor.length) {
           value[index] = buildValue(item)
@@ -511,17 +501,14 @@ function buildValue(descriptor: Descriptor): unknown {
       })
 
       if (descriptor.includeExtra) {
-        ;(value as unknown as { extra?: unknown }).extra = buildValue({
-          kind: 'string',
-          value: 'extra',
-        })
+        Object.assign(value, { extra: 'extra' })
       }
 
       return value
     }
 
     case 'bigint-wrapper': {
-      return Object(BigInt(descriptor.value))
+      return new Object(BigInt(descriptor.value))
     }
 
     case 'boolean': {
@@ -529,7 +516,7 @@ function buildValue(descriptor: Descriptor): unknown {
     }
 
     case 'boolean-wrapper': {
-      return new Boolean(descriptor.value)
+      return new Object(descriptor.value)
     }
 
     case 'collection': {
@@ -550,10 +537,7 @@ function buildValue(descriptor: Descriptor): unknown {
     }
 
     case 'function': {
-      const value = function value() {
-        return true
-      }
-      return value
+      return functionValue
     }
 
     case 'getter-order-object': {
@@ -587,17 +571,17 @@ function buildValue(descriptor: Descriptor): unknown {
     }
 
     case 'number-wrapper': {
-      const value = new Number(descriptor.value) as {
-        [Symbol.toPrimitive]?: (hint: string) => number
-      }
+      const value: object = new Object(descriptor.value)
 
       if (descriptor.throwOnPrimitive) {
-        value[Symbol.toPrimitive] = () => {
-          throw new Error('number primitive boom')
-        }
+        Object.assign(value, {
+          [Symbol.toPrimitive]() {
+            throw new Error('number primitive boom')
+          },
+        })
       } else if (descriptor.toPrimitive !== null) {
         const primitive = descriptor.toPrimitive
-        value[Symbol.toPrimitive] = () => primitive
+        Object.assign(value, { [Symbol.toPrimitive]: () => primitive })
       }
 
       return value
@@ -635,17 +619,17 @@ function buildValue(descriptor: Descriptor): unknown {
     }
 
     case 'string-wrapper': {
-      const value = new String(descriptor.value) as {
-        [Symbol.toPrimitive]?: (hint: string) => string
-      }
+      const value: object = new Object(descriptor.value)
 
       if (descriptor.throwOnPrimitive) {
-        value[Symbol.toPrimitive] = () => {
-          throw new Error('string primitive boom')
-        }
+        Object.assign(value, {
+          [Symbol.toPrimitive]() {
+            throw new Error('string primitive boom')
+          },
+        })
       } else if (descriptor.toPrimitive !== null) {
         const primitive = descriptor.toPrimitive
-        value[Symbol.toPrimitive] = () => primitive
+        Object.assign(value, { [Symbol.toPrimitive]: () => primitive })
       }
 
       return value
@@ -656,7 +640,7 @@ function buildValue(descriptor: Descriptor): unknown {
     }
 
     case 'symbol-object': {
-      return Object(Symbol(descriptor.description))
+      return new Object(Symbol(descriptor.description))
     }
 
     case 'tojson-object': {
@@ -711,22 +695,26 @@ function buildValue(descriptor: Descriptor): unknown {
 
     case 'typed-array': {
       if (descriptor.variant === 'uint8') {
-        return new Uint8Array(descriptor.values as number[])
+        return new Uint8Array(descriptor.values)
       }
 
       if (descriptor.variant === 'float64') {
-        return new Float64Array(descriptor.values as number[])
+        return new Float64Array(descriptor.values)
       }
 
-      if (descriptor.variant === 'bigint64') {
-        return new BigInt64Array((descriptor.values as string[]).map((value) => BigInt(value)))
-      }
-
-      return new BigUint64Array((descriptor.values as string[]).map((value) => BigInt(value)))
+      const values = descriptor.values.map(BigInt)
+      return descriptor.variant === 'bigint64'
+        ? new BigInt64Array(values)
+        : new BigUint64Array(values)
     }
 
     case 'undefined': {
       return undefined
+    }
+
+    default: {
+      const unexpected: never = descriptor
+      throw new Error(`Unsupported fuzz descriptor: ${JSON.stringify(unexpected)}`)
     }
   }
 }
@@ -767,7 +755,7 @@ function generatePrimitiveDescriptor(random: () => number): GeneratedCase {
   if (type === 5) {
     return {
       bucket: 'non-json-value',
-      descriptor: { kind: 'symbol', description: randomString(random, 0, 5) },
+      descriptor: { description: randomString(random, 0, 5), kind: 'symbol' },
     }
   }
 
@@ -898,7 +886,7 @@ function generateTypedArrayDescriptor(random: () => number): GeneratedCase {
       bucket: 'typed-array',
       descriptor: {
         kind: 'typed-array',
-        values: [String(randomInt(random, 0, 9))],
+        values: [randomInt(random, 0, 9)],
         variant: 'bigint64',
       },
     }
@@ -908,7 +896,7 @@ function generateTypedArrayDescriptor(random: () => number): GeneratedCase {
     bucket: 'typed-array',
     descriptor: {
       kind: 'typed-array',
-      values: [String(randomInt(random, 0, 9))],
+      values: [randomInt(random, 0, 9)],
       variant: 'biguint64',
     },
   }
@@ -958,9 +946,9 @@ function generateArrayDescriptor(random: () => number, depth: number): Generated
   return {
     bucket: 'array',
     descriptor: {
-      kind: 'array',
       includeExtra: randomBoolean(random),
       items,
+      kind: 'array',
       length,
     },
   }
@@ -981,9 +969,9 @@ function generateObjectDescriptor(random: () => number, depth: number): Generate
   return {
     bucket: 'object',
     descriptor: {
-      kind: 'object',
       entries,
       includeHidden: randomBoolean(random),
+      kind: 'object',
     },
   }
 }
@@ -1047,10 +1035,10 @@ function generateDescriptor(random: () => number, depth: number): GeneratedCase 
       return { bucket: 'raw-json', descriptor: { kind: 'raw-json', text: '123' } }
     }
 
-    return { bucket: 'wrapper', descriptor: { kind: 'symbol-object', description: 's' } }
+    return { bucket: 'wrapper', descriptor: { description: 's', kind: 'symbol-object' } }
   }
 
-  return { bucket: 'wrapper', descriptor: { kind: 'symbol-object', description: 's' } }
+  return { bucket: 'wrapper', descriptor: { description: 's', kind: 'symbol-object' } }
 }
 
 function buildMandatoryCases(): GeneratedCase[] {
@@ -1060,21 +1048,21 @@ function buildMandatoryCases(): GeneratedCase[] {
     {
       bucket: 'array',
       descriptor: {
-        kind: 'array',
         includeExtra: true,
         items: [{ kind: 'number', value: 1 }],
+        kind: 'array',
         length: 3,
       },
     },
     {
       bucket: 'object',
       descriptor: {
-        kind: 'object',
-        includeHidden: true,
         entries: [
           { key: 'b', value: { kind: 'number', value: 2 } },
           { key: 'a', value: { kind: 'number', value: 1 } },
         ],
+        includeHidden: true,
+        kind: 'object',
       },
     },
     {
@@ -1092,7 +1080,7 @@ function buildMandatoryCases(): GeneratedCase[] {
     },
     {
       bucket: 'typed-array',
-      descriptor: { kind: 'typed-array', variant: 'uint8', values: [1, 2] },
+      descriptor: { kind: 'typed-array', values: [1, 2], variant: 'uint8' },
     },
     {
       bucket: 'collection',
@@ -1104,9 +1092,9 @@ function buildMandatoryCases(): GeneratedCase[] {
         kind: 'tojson-object',
         mode: 'object-nested',
         nested: {
-          kind: 'object',
-          includeHidden: false,
           entries: [{ key: 'z', value: { kind: 'number', value: 1 } }],
+          includeHidden: false,
+          kind: 'object',
         },
         numberValue: 1,
         textValue: 'x',
@@ -1135,8 +1123,8 @@ function runSerializer(
   } catch (error) {
     const name = error instanceof Error ? error.name : 'UnknownError'
     return {
-      kind: 'throw',
       errorName: name,
+      kind: 'throw',
     }
   }
 }
@@ -1346,7 +1334,7 @@ describe('property-json-semantic-parity-except-intentional-differences', () => {
 
 describe('property-intentional-differences', () => {
   it('keeps-canonical-key-ordering-where-json-stringify-preserves-integer-index-ordering', () => {
-    const input = { 2: 'b', 10: 'a' }
+    const input = { 10: 'a', 2: 'b' }
 
     expect(JSON.stringify(input)).toEqual('{"2":"b","10":"a"}')
     expect(canonicalize(input)).toEqual('{"10":"a","2":"b"}')

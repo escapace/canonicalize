@@ -1,5 +1,9 @@
 import { configDefaults, defineConfig } from 'vitest/config'
 
+export const projectDefaults: import('vitest/config').UserWorkspaceConfig = {
+  test: { sequence: { hooks: 'list' } },
+}
+
 export default defineConfig({
   test: {
     coverage: {
@@ -14,5 +18,6 @@ export default defineConfig({
     include: [],
     passWithNoTests: true,
     projects: ['vitest.config.*.ts'],
+    reporters: ['minimal'],
   },
 })

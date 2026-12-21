@@ -1,5 +1,5 @@
-/* eslint-disable typescript/no-unsafe-assignment */
-/* eslint-disable typescript/no-explicit-any */
+/* oxlint-disable typescript/no-unsafe-assignment */
+/* oxlint-disable typescript/no-explicit-any */
 
 type JsonRawSupport = {
   isRawJSON?: (value: unknown) => boolean
@@ -31,7 +31,7 @@ function coercePrimitiveWrapper(value: object): unknown {
 
   if (tag === '[object String]' && constructor !== Object) {
     // JSON.stringify uses ToString for String objects, which respects Symbol.toPrimitive.
-    // eslint-disable-next-line typescript/no-base-to-string
+    // oxlint-disable-next-line typescript/no-base-to-string
     return String(value)
   }
 
@@ -167,7 +167,7 @@ function serializeObject(state: SerializationState, value: Record<string, any>):
 }
 
 function getValueProperty(value: bigint | object, property: string): unknown {
-  return Reflect.get(Object(value), property)
+  return Reflect.get(new Object(value), property)
 }
 
 function serializeValue(
@@ -201,7 +201,7 @@ function serializeValue(
     return undefined
   }
 
-  const toJSON = getValueProperty(value as bigint | object, 'toJSON')
+  const toJSON = getValueProperty(value, 'toJSON')
   if (isCallable(toJSON)) {
     value = toJSON.call(value, key)
   }

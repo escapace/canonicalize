@@ -1,21 +1,20 @@
-/* eslint-disable unicorn/consistent-function-scoping */
-/* eslint-disable perfectionist/sort-objects */
+/* oxlint-disable unicorn/consistent-function-scoping */
 import { describe, expect, it } from 'vitest'
 
-import { canonicalize } from './index'
+import { canonicalize } from './index.ts'
 
 describe('canonicalize', () => {
   describe('matches-json-stringify-behavior-for-scalar-and-special-values', () => {
     it.each([
-      { input: undefined, expected: undefined, title: 'undefined' },
-      { input: null, expected: 'null', title: 'null' },
-      { input: true, expected: 'true', title: 'boolean-true' },
-      { input: false, expected: 'false', title: 'boolean-false' },
-      { input: Symbol('hello world'), expected: undefined, title: 'symbol' },
-      { input: 42, expected: '42', title: 'number' },
-      { input: 'foo', expected: '"foo"', title: 'string' },
-      { input: '\u20ac', expected: '"€"', title: 'unicode-character' },
-    ])('serializes-$title', ({ input, expected }) => {
+      { expected: undefined, input: undefined, title: 'undefined' },
+      { expected: 'null', input: null, title: 'null' },
+      { expected: 'true', input: true, title: 'boolean-true' },
+      { expected: 'false', input: false, title: 'boolean-false' },
+      { expected: undefined, input: Symbol('hello world'), title: 'symbol' },
+      { expected: '42', input: 42, title: 'number' },
+      { expected: '"foo"', input: 'foo', title: 'string' },
+      { expected: '"€"', input: '\u20AC', title: 'unicode-character' },
+    ])('serializes-$title', ({ expected, input }) => {
       expect(canonicalize(input)).toEqual(expected)
     })
 
@@ -25,7 +24,7 @@ describe('canonicalize', () => {
     })
 
     it('serializes-nan-and-infinity-in-arrays-as-null', () => {
-      expect(canonicalize([NaN, null, Infinity])).toEqual('[null,null,null]')
+      expect(canonicalize([Number.NaN, null, Infinity])).toEqual('[null,null,null]')
     })
 
     it('serializes-very-large-numbers', () => {
@@ -48,8 +47,8 @@ describe('canonicalize', () => {
         return ''
       })()
 
-      expect(serializeBigInt).toThrowError(TypeError)
-      expect(serializeBigInt).toThrowError(jsonBigIntError)
+      expect(serializeBigInt).toThrow(TypeError)
+      expect(serializeBigInt).toThrow(jsonBigIntError)
     })
 
     it('serializes-date-values-using-iso-format', () => {
@@ -61,8 +60,7 @@ describe('canonicalize', () => {
 
   describe('handles-arrays-with-json-compatible-semantics', () => {
     it('ignores-non-index-keys-on-arrays', () => {
-      const arrayWithExtraKey = ['foo', 'bar'] as { baz: string } & string[]
-      arrayWithExtraKey.baz = 'quux'
+      const arrayWithExtraKey = Object.assign(['foo', 'bar'], { baz: 'quux' })
 
       expect(canonicalize(arrayWithExtraKey)).toEqual('["foo","bar"]')
     })
@@ -89,19 +87,19 @@ describe('canonicalize', () => {
     })
 
     it.each([
-      { input: ['abc'], expected: '["abc"]', title: 'single-string-element' },
-      { input: [123], expected: '[123]', title: 'single-number-element' },
-      { input: [true], expected: '[true]', title: 'single-true-element' },
-      { input: [false], expected: '[false]', title: 'single-false-element' },
-      { input: [null], expected: '[null]', title: 'single-null-element' },
-      { input: [undefined], expected: '[null]', title: 'single-undefined-element' },
+      { expected: '["abc"]', input: ['abc'], title: 'single-string-element' },
+      { expected: '[123]', input: [123], title: 'single-number-element' },
+      { expected: '[true]', input: [true], title: 'single-true-element' },
+      { expected: '[false]', input: [false], title: 'single-false-element' },
+      { expected: '[null]', input: [null], title: 'single-null-element' },
+      { expected: '[null]', input: [undefined], title: 'single-undefined-element' },
       {
-        input: [Symbol('hello world')],
         expected: '[null]',
+        input: [Symbol('hello world')],
         title: 'single-symbol-element',
       },
-      { input: [() => 'hello'], expected: '[null]', title: 'single-function-element' },
-    ])('serializes-$title', ({ input, expected }) => {
+      { expected: '[null]', input: [() => 'hello'], title: 'single-function-element' },
+    ])('serializes-$title', ({ expected, input }) => {
       expect(canonicalize(input)).toEqual(expected)
     })
 
@@ -116,32 +114,32 @@ describe('canonicalize', () => {
 
   describe('handles-objects-with-stable-key-ordering-and-json-rules', () => {
     it.each([
-      { input: {}, expected: '{}', title: 'empty-object' },
-      { input: { hello: 'world' }, expected: '{"hello":"world"}', title: 'single-key' },
-      { input: { 42: 'foo' }, expected: '{"42":"foo"}', title: 'number-like-key' },
+      { expected: '{}', input: {}, title: 'empty-object' },
+      { expected: '{"hello":"world"}', input: { hello: 'world' }, title: 'single-key' },
+      { expected: '{"42":"foo"}', input: { 42: 'foo' }, title: 'number-like-key' },
       {
-        input: { hello: 'world', number: 123 },
         expected: '{"hello":"world","number":123}',
+        input: { hello: 'world', number: 123 },
         title: 'multiple-keys-sorted-lexicographically',
       },
-      { input: { test: null }, expected: '{"test":null}', title: 'null-value' },
-      { input: { test: undefined }, expected: '{}', title: 'undefined-value-omitted' },
+      { expected: '{"test":null}', input: { test: null }, title: 'null-value' },
+      { expected: '{}', input: { test: undefined }, title: 'undefined-value-omitted' },
       {
-        input: { test: Symbol('hello world') },
         expected: '{}',
+        input: { test: Symbol('hello world') },
         title: 'symbol-value-omitted',
       },
       {
-        input: { test: { hello: 'world' } },
         expected: '{"test":{"hello":"world"}}',
+        input: { test: { hello: 'world' } },
         title: 'nested-object-value',
       },
       {
-        input: { test: ['hello', 'world'] },
         expected: '{"test":["hello","world"]}',
+        input: { test: ['hello', 'world'] },
         title: 'array-value',
       },
-    ])('serializes-$title', ({ input, expected }) => {
+    ])('serializes-$title', ({ expected, input }) => {
       expect(canonicalize(input)).toEqual(expected)
     })
 
@@ -222,15 +220,15 @@ describe('canonicalize', () => {
 
   describe('handles-escaping-and-tojson-context-semantics', () => {
     it('escapes-control-characters-backslashes-quotes-and-lone-surrogates', () => {
-      expect(canonicalize('\uD800')).toEqual('"\\ud800"')
-      expect(canonicalize('\uDEAD')).toEqual('"\\udead"')
-      expect(canonicalize('\u0008')).toEqual('"\\b"')
-      expect(canonicalize('\u0009')).toEqual('"\\t"')
-      expect(canonicalize('\u000A')).toEqual('"\\n"')
-      expect(canonicalize('\u000C')).toEqual('"\\f"')
-      expect(canonicalize('\u000D')).toEqual('"\\r"')
-      expect(canonicalize('\u005C')).toEqual('"\\\\"')
-      expect(canonicalize('\u0022')).toEqual('"\\""')
+      expect(canonicalize('\uD800')).toEqual(String.raw`"\ud800"`)
+      expect(canonicalize('\uDEAD')).toEqual(String.raw`"\udead"`)
+      expect(canonicalize('\u0008')).toEqual(String.raw`"\b"`)
+      expect(canonicalize('\u0009')).toEqual(String.raw`"\t"`)
+      expect(canonicalize('\u000A')).toEqual(String.raw`"\n"`)
+      expect(canonicalize('\u000C')).toEqual(String.raw`"\f"`)
+      expect(canonicalize('\u000D')).toEqual(String.raw`"\r"`)
+      expect(canonicalize('\u005C')).toEqual(String.raw`"\\"`)
+      expect(canonicalize('\u0022')).toEqual(String.raw`"\""`)
     })
 
     it('passes-json-compatible-key-context-into-tojson', () => {

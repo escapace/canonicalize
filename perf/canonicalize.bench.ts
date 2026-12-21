@@ -1,6 +1,6 @@
-import { bench, describe } from 'vitest'
+import { test } from 'vitest'
 
-import { canonicalize } from '../src/index'
+import { canonicalize } from '../src/index.ts'
 
 type SafeJson = boolean | number | string | SafeJson[] | { [key: string]: SafeJson } | null
 
@@ -121,12 +121,13 @@ for (const input of inputs) {
 
 let _sink = 0
 
-describe('canonicalize performance', () => {
-  bench('JSON.stringify', () => {
-    _sink ^= runSerializer((value) => JSON.stringify(value), inputs)
-  })
-
-  bench('canonicalize (src/index.ts)', () => {
-    _sink ^= runSerializer(canonicalize, inputs)
-  })
+test('canonicalize performance', async ({ bench }) => {
+  await bench.compare(
+    bench('JSON.stringify', () => {
+      _sink ^= runSerializer((value) => JSON.stringify(value), inputs)
+    }),
+    bench('canonicalize (src/index.ts)', () => {
+      _sink ^= runSerializer(canonicalize, inputs)
+    }),
+  )
 })

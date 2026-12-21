@@ -1,4 +1,5 @@
 // @ts-check
-import { escapace } from 'eslint-config-escapace'
+
+import { escapace } from 'oxlint-config-escapace/eslint'
 
 export default escapace()

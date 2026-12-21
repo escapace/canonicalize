@@ -1,6 +1,7 @@
+import assert from 'node:assert/strict'
 import { describe, expect, it } from 'vitest'
 
-import { canonicalize } from './index'
+import { canonicalize } from './index.ts'
 
 function shuffle<T>(values: readonly T[], random: () => number): T[] {
   const result = [...values]
@@ -70,8 +71,10 @@ describe('fixture-inspired-property-tests', () => {
     for (let index = 0; index < 20; index += 1) {
       const input = buildObjectFromEntries(shuffle(entries, random))
       const output = canonicalize(input)
-      const keys = Object.keys(JSON.parse(output ?? '{}') as Record<string, unknown>)
-      expect(keys).toEqual(expectedKeyOrder)
+      assert(output !== undefined)
+      const parsed: unknown = JSON.parse(output)
+      assert(typeof parsed === 'object' && parsed !== null)
+      expect(Object.keys(parsed)).toEqual(expectedKeyOrder)
     }
   })
 
@@ -89,51 +92,43 @@ describe('fixture-inspired-property-tests', () => {
       },
     }
 
-    const output = canonicalize(input)
-    const parsed = JSON.parse(output ?? '{}') as {
-      other: Array<{ e: string; E: string }>
-      root: { '\n': number; 'f': { f: string; F: number } }
-    }
-
-    expect(Object.keys(parsed.root)).toEqual(['\n', 'f'])
-    expect(Object.keys(parsed.root.f)).toEqual(['F', 'f'])
-    expect(Object.keys(parsed.other[0])).toEqual(['E', 'e'])
+    expect(canonicalize(input)).toEqual(
+      String.raw`{"other":[{"E":"no","e":"yes"}],"root":{"\n":56,"f":{"F":5,"f":"hi"}}}`,
+    )
   })
 
   it('unicode-canonicalization-preserves-unnormalized-string-values', () => {
-    const value = 'A\u030a'
+    const value = 'A\u030A'
     const output = canonicalize({ Unnormalized: value })
-    const parsed = JSON.parse(output ?? '{}') as { Unnormalized: string }
+    assert(output !== undefined)
+    const parsed: unknown = JSON.parse(output)
 
-    expect(parsed.Unnormalized).toEqual(value)
-    expect(parsed.Unnormalized).not.toEqual(value.normalize('NFC'))
+    expect(parsed).toEqual({ Unnormalized: value })
+    expect(parsed).not.toEqual({ Unnormalized: value.normalize('NFC') })
   })
 
   it('values-numeric-and-string-payload-semantics-match-json-stringify-after-parse', () => {
-    const input = JSON.parse(
+    const input: unknown = JSON.parse(
       String.raw`{"numbers":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001],"string":"\u20ac$\u000F\u000aA'\u0042\u0022\u005c\\\"\/","literals":[null,true,false]}`,
-    ) as {
-      literals: [null, true, false]
-      numbers: number[]
-      string: string
-    }
+    )
 
     const jsonStringify = JSON.stringify(input)
     const canonical = canonicalize(input)
+    assert(canonical !== undefined)
 
-    expect(JSON.parse(canonical ?? 'null')).toEqual(JSON.parse(jsonStringify))
+    expect(JSON.parse(canonical)).toEqual(JSON.parse(jsonStringify))
   })
 
   it('weird-canonical-key-order-is-stable-across-input-permutations', () => {
     const entries = [
-      ['\u20ac', 'Euro Sign'],
+      ['\u20AC', 'Euro Sign'],
       ['\r', 'Carriage Return'],
       ['\n', 'Newline'],
       ['1', 'One'],
-      ['\u0080', 'Control\u007f'],
-      ['\ud83d\ude02', 'Smiley'],
-      ['\u00f6', 'Latin Small Letter O With Diaeresis'],
-      ['\ufb33', 'Hebrew Letter Dalet With Dagesh'],
+      ['\u0080', 'Control\u007F'],
+      ['\uD83D\uDE02', 'Smiley'],
+      ['\u00F6', 'Latin Small Letter O With Diaeresis'],
+      ['\uFB33', 'Hebrew Letter Dalet With Dagesh'],
       ['</script>', 'Browser Challenge'],
     ] as const
 

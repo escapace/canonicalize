@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalize } from './index'
+import { canonicalize } from './index.ts'
 
 function expectThrowParity(factory: () => unknown): void {
   let jsonError: unknown
@@ -20,13 +20,12 @@ function expectThrowParity(factory: () => unknown): void {
 
   expect(jsonError).toBeInstanceOf(TypeError)
   expect(canonicalError).toBeInstanceOf(TypeError)
-  expect(canonicalError).toBeInstanceOf(Error)
-  expect((canonicalError as Error).message).toEqual('Converting circular structure to JSON')
+  expect(canonicalError).toMatchObject({ message: 'Converting circular structure to JSON' })
 }
 
 function expectNoThrowParity(factory: () => unknown): void {
-  expect(() => JSON.stringify(factory())).not.toThrowError()
-  expect(() => canonicalize(factory())).not.toThrowError()
+  expect(() => JSON.stringify(factory())).not.toThrow()
+  expect(() => canonicalize(factory())).not.toThrow()
 }
 
 describe('circular-structure-behavior-parity', () => {
