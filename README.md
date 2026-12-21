@@ -25,7 +25,9 @@ const output = canonicalize(value)
 
 ## Behavioral contract
 
-A successful call returns valid JSON text.
+A successful call returns valid JSON text. Traversing nested objects and arrays does not use
+the JavaScript call stack. Hooks still run synchronously and can hit the call stack limit in
+their own code.
 
 For supported domains, value-handling semantics follow `JSON.stringify`, including:
 
@@ -120,7 +122,7 @@ serialization.
 
 # API
 
-## function canonicalize [↗](src/index.ts#L307 'canonicalize')
+## function canonicalize [↗](src/index.ts#L265 'canonicalize')
 
 Converts a value to a canonical JSON string with object keys in lexicographic order.
 

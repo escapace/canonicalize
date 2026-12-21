@@ -62,13 +62,12 @@ describe('json-parity-edge-cases', () => {
         [Array, 'isArray'],
         [Array.prototype, 'sort'],
         [JSON, 'stringify'],
-        [Map.prototype, 'get'],
-        [Map.prototype, 'set'],
         [Math, 'trunc'],
         [Number, 'isFinite'],
         [Object, 'keys'],
         [Reflect, 'apply'],
         [Reflect, 'get'],
+        [RegExp.prototype, 'exec'],
         [Set.prototype, 'add'],
         [Set.prototype, 'delete'],
         [Set.prototype, 'has'],
@@ -83,7 +82,9 @@ describe('json-parity-edge-cases', () => {
       const replacement = () => {
         throw error
       }
-      const input = { 10: 1, 2: [wrap(read), 8] }
+      const input: Record<string, unknown> = { 10: 1, 2: [wrap(read), 8] }
+      // Force the wide-object sort without changing the expected output.
+      for (let index = 0; index < 11; index += 1) input[`omitted-${index}`] = undefined
 
       function read() {
         for (const { key, target } of originals) {
@@ -545,6 +546,15 @@ describe('json-parity-edge-cases', () => {
     it('escapes-lone-surrogates-with-unicode-escapes', () => {
       expect(canonicalize('\uD800')).toEqual(String.raw`"\ud800"`)
       expect(canonicalize('\uDEAD')).toEqual(String.raw`"\udead"`)
+    })
+
+    it('quotes-every-ascii-code-unit-like-native-json-in-keys-and-values', () => {
+      for (let code = 0; code < 128; code += 1) {
+        const value = String.fromCodePoint(code)
+        const object = { [value]: value }
+        expect(canonicalize(value)).toBe(JSON.stringify(value))
+        expect(canonicalize(object)).toBe(JSON.stringify(object))
+      }
     })
 
     it('escapes-control-characters-and-quote-backslash', () => {

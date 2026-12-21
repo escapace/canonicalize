@@ -1,8 +1,17 @@
-/* oxlint-disable typescript/no-unsafe-assignment */
-/* oxlint-disable typescript/no-explicit-any */
+type ObjectSlot = string | SerializedMember
 
-interface SerializationState {
-  readonly stack: Set<object>
+interface SerializedMember {
+  readonly key: string
+  readonly value: string | undefined
+}
+
+interface Frame {
+  index: number
+  readonly length: number
+  output: string
+  readonly parent: Frame | undefined
+  readonly slots: ObjectSlot[] | undefined
+  readonly value: Record<string, unknown>
 }
 
 // Input hooks can replace built-ins mid-traversal. Capture the serializer's own operations
@@ -12,11 +21,9 @@ const { isFinite: isFiniteNumber, MAX_SAFE_INTEGER: maxSafeInteger } = Number
 const { min, trunc } = Math
 const { keys: objectKeys } = Object
 const { apply: applyFunction, get: getProperty } = Reflect
-const box = Object
-const toString = String
+const box: (value: bigint) => object = Object
 const stringify = JSON.stringify
 const NativeError = Error
-const NativeMap = Map
 const NativeProxy = Proxy
 const NativeSet = Set
 const NativeTypeError = TypeError
@@ -24,14 +31,12 @@ const NativeTypeError = TypeError
 // These methods need different receivers on each call, so binding to one instance would
 // not work. Bind Function#call to each method and require the receiver as the first argument.
 /* oxlint-disable typescript/unbound-method */
-const sortKeys: (keys: string[]) => void = Function.prototype.call.bind(Array.prototype.sort)
-const getSerialized: (map: Map<string, string | undefined>, key: string) => string | undefined =
-  Function.prototype.call.bind(Map.prototype.get)
-const setSerialized: (
-  map: Map<string, string | undefined>,
-  key: string,
-  value: string | undefined,
-) => void = Function.prototype.call.bind(Map.prototype.set)
+const sortSlots: (
+  slots: ObjectSlot[],
+  compare: (left: ObjectSlot, right: ObjectSlot) => number,
+) => void = Function.prototype.call.bind(Array.prototype.sort)
+const matchString: (pattern: RegExp, input: string) => RegExpExecArray | null =
+  Function.prototype.call.bind(RegExp.prototype.exec)
 const addAncestor: (stack: Set<object>, value: object) => void = Function.prototype.call.bind(
   Set.prototype.add,
 )
@@ -46,13 +51,13 @@ const hasAncestor: (stack: Set<object>, value: object) => boolean = Function.pro
 const arrayLengthProbeStop = new NativeError(
   'Reached the first index of the JSON array length probe',
 )
+// Only printable ASCII other than quotes and backslashes can take the fast path.
+const needsNativeStringEncoding = /[^\x20\x21\x23-\x5B\x5D-\x7E]/
+const maxInsertionSortKeys = 12
+const ancestorSetDepth = 8
 
-function isObjectLike(value: unknown): value is object {
+function isObjectLike(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
-}
-
-function isCallable(value: unknown): value is (...arguments_: any[]) => unknown {
-  return typeof value === 'function'
 }
 
 function serializeWithoutObjectProperties(value: bigint | object): string | undefined {
@@ -82,204 +87,157 @@ function checkNativeArrayLength(length: number): void {
   throw new NativeError('Array length probe did not reach the first element')
 }
 
-function serializeArray(state: SerializationState, value: any[]): string {
-  if (hasAncestor(state.stack, value)) {
-    throw new NativeTypeError('Converting circular structure to JSON')
-  }
+function serialize(input: unknown): string | undefined {
+  // Frames retain only active containers. Resume a parent's reads after its child completes.
+  let frame: Frame | undefined
+  let ancestors: Set<object> | undefined
+  let resolved = resolveValue('', input)
 
-  addAncestor(state.stack, value)
-
-  try {
-    const truncatedLength = trunc(value.length)
-    const length = truncatedLength > 0 ? min(truncatedLength, maxSafeInteger) : 0
-    // Above this threshold even the smallest possible output exceeds 33 million code units.
-    if (length >= 2 ** 24) checkNativeArrayLength(length)
-
-    let output = '['
-
-    for (let index = 0; index < length; index += 1) {
-      if (index > 0) {
-        output += ','
-      }
-
-      const element = value[index]
-
-      if (element === null) {
-        output += 'null'
-        continue
-      }
-
-      if (element === true) {
-        output += 'true'
-        continue
-      }
-
-      if (element === false) {
-        output += 'false'
-        continue
-      }
-
-      if (typeof element === 'string') {
-        output += stringify(element)
-        continue
-      }
-
-      if (typeof element === 'number') {
-        output += isFiniteNumber(element) ? toString(element) : 'null'
-        continue
-      }
-
-      if (element === undefined || typeof element === 'symbol') {
-        output += 'null'
-        continue
-      }
-
-      output += serializeValue(state, toString(index), element) ?? 'null'
-    }
-
-    output += ']'
-    return output
-  } finally {
-    deleteAncestor(state.stack, value)
-  }
-}
-
-function serializeObject(state: SerializationState, value: Record<string, any>): string {
-  if (hasAncestor(state.stack, value)) {
-    throw new NativeTypeError('Converting circular structure to JSON')
-  }
-
-  addAncestor(state.stack, value)
-
-  try {
-    // Evaluate properties in JSON/Object.keys traversal order first, then emit in canonical order.
-    // This preserves getter/toJSON side effects from visitation order while keeping deterministic output.
-    const traversalKeys = objectKeys(value)
-    const keyCount = traversalKeys.length
-
-    if (keyCount === 0) {
-      return '{}'
-    }
-
-    if (keyCount === 1) {
-      const onlyKey = traversalKeys[0]
-      const serialized = serializeValue(state, onlyKey, value[onlyKey])
-      if (serialized === undefined) {
-        return '{}'
-      }
-
-      return '{' + stringify(onlyKey) + ':' + serialized + '}'
-    }
-
-    const serializedByKey = new NativeMap<string, string | undefined>()
-
-    for (let index = 0; index < keyCount; index += 1) {
-      const key = traversalKeys[index]
-      setSerialized(serializedByKey, key, serializeValue(state, key, value[key]))
-    }
-
-    sortKeys(traversalKeys)
-    let output = '{'
-    let isFirst = true
-
-    for (let index = 0; index < keyCount; index += 1) {
-      const key = traversalKeys[index]
-      const serialized = getSerialized(serializedByKey, key)
-      if (serialized !== undefined) {
-        if (!isFirst) {
-          output += ','
+  traversal: while (true) {
+    const node = resolved
+    let output: string | undefined
+    if (typeof node === 'object') {
+      const array = isArray(node)
+      output = array ? '[]' : serializeWithoutObjectProperties(node)
+      if (array || output === '{}') {
+        ancestors = checkAncestors(frame, ancestors, node)
+        const members = array ? getArrayLength(node) : objectKeys(node)
+        const slots = typeof members === 'number' ? undefined : members
+        const length = typeof members === 'number' ? members : members.length
+        if (length !== 0) {
+          frame = { index: 0, length, output: '[', parent: frame, slots, value: node }
+          if (ancestors !== undefined) addAncestor(ancestors, node)
+          const key = slots === undefined ? 0 : slots[0]
+          resolved = resolveValue(key, node[key])
+          continue
         }
-
-        output += stringify(key)
-        output += ':'
-        output += serialized
-        isFirst = false
       }
+    } else {
+      output = node
     }
 
-    output += '}'
+    while (frame !== undefined) {
+      const { index, length, slots } = frame
+      if (slots === undefined) frame.output += output ?? 'null'
+      else recordMember(slots, index, output)
+
+      frame.index = index + 1
+      if (frame.index < length) {
+        if (slots === undefined) frame.output += ','
+        const key = slots === undefined ? frame.index : pendingKey(slots[frame.index])
+        resolved = resolveValue(key, frame.value[key])
+        continue traversal
+      }
+
+      output = slots === undefined ? frame.output + ']' : emitObject(slots)
+      if (ancestors !== undefined) deleteAncestor(ancestors, frame.value)
+      frame = frame.parent
+    }
     return output
-  } finally {
-    deleteAncestor(state.stack, value)
   }
 }
 
-function getValueProperty(value: bigint | object, property: string): unknown {
-  // Look up properties on a boxed bigint, but pass the primitive to accessors.
-  return getProperty(box(value), property, value)
+function pendingKey(slot: ObjectSlot): string {
+  if (typeof slot === 'string') return slot
+  throw new NativeError('Expected an unread object key')
 }
 
-function serializeValue(
-  state: SerializationState,
-  key: string,
-  inputValue: unknown,
-): string | undefined {
-  let value = inputValue
+function serializedMember(slot: ObjectSlot): SerializedMember {
+  if (typeof slot !== 'string') return slot
+  throw new NativeError('Expected a serialized object member')
+}
 
-  if (value === null) {
-    return 'null'
-  }
-
-  if (value === true) {
-    return 'true'
-  }
-
-  if (value === false) {
-    return 'false'
-  }
-
-  if (typeof value === 'string') {
-    return stringify(value)
-  }
-
-  if (typeof value === 'number') {
-    return isFiniteNumber(value) ? toString(value) : 'null'
-  }
-
-  if (value === undefined || typeof value === 'symbol') {
-    return undefined
-  }
-
-  // Functions participate in toJSON lookup but aren't emitted as JSON objects.
-  const toJSON = getValueProperty(value, 'toJSON')
-  if (isCallable(toJSON)) {
-    value = applyFunction(toJSON, value, [key])
-  }
-
-  if (value === null) {
-    return 'null'
-  }
-
-  if (value === true) {
-    return 'true'
-  }
-
-  if (value === false) {
-    return 'false'
-  }
-
-  if (typeof value === 'string') {
-    return stringify(value)
-  }
-
-  if (typeof value === 'number') {
-    return isFiniteNumber(value) ? toString(value) : 'null'
-  }
-
-  if (typeof value === 'bigint') {
-    return serializeWithoutObjectProperties(value)
-  }
-
-  if (isObjectLike(value)) {
-    if (isArray(value)) {
-      return serializeArray(state, value)
+function recordMember(slots: ObjectSlot[], index: number, value: string | undefined): void {
+  const key = pendingKey(slots[index])
+  let position = index
+  if (slots.length <= maxInsertionSortKeys) {
+    // Insert into the completed prefix. The unread keys stay in their native visitation order.
+    while (position > 0) {
+      const before = serializedMember(slots[position - 1])
+      if (before.key <= key) break
+      slots[position] = before
+      position -= 1
     }
+  }
+  slots[position] = { key, value }
+}
 
-    const serialized = serializeWithoutObjectProperties(value)
-    return serialized === '{}' ? serializeObject(state, value as Record<string, any>) : serialized
+function compareMembers(left: ObjectSlot, right: ObjectSlot): number {
+  const leftKey = serializedMember(left).key
+  const rightKey = serializedMember(right).key
+  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0
+}
+
+function emitObject(slots: ObjectSlot[]): string {
+  // Avoid quadratic work on wide objects by sorting their completed members once.
+  if (slots.length > maxInsertionSortKeys) sortSlots(slots, compareMembers)
+  let output = '{'
+  let separator = ''
+  for (let index = 0; index < slots.length; index += 1) {
+    const { key, value } = serializedMember(slots[index])
+    if (value !== undefined) {
+      output += separator + quoteString(key) + ':' + value
+      separator = ','
+    }
+  }
+  return output + '}'
+}
+
+function quoteString(value: string): string {
+  return matchString(needsNativeStringEncoding, value) === null
+    ? '"' + value + '"'
+    : stringify(value)
+}
+
+function checkAncestors(
+  frame: Frame | undefined,
+  ancestors: Set<object> | undefined,
+  value: object,
+): Set<object> | undefined {
+  if (ancestors !== undefined) {
+    if (hasAncestor(ancestors, value))
+      throw new NativeTypeError('Converting circular structure to JSON')
+    return ancestors
+  }
+  let checked = 0
+  for (let cursor = frame; cursor !== undefined; cursor = cursor.parent) {
+    if (cursor.value === value) throw new NativeTypeError('Converting circular structure to JSON')
+    checked += 1
+  }
+  // Check shallow frames directly, then promote once so deeper lookups remain bounded.
+  if (checked < ancestorSetDepth) return undefined
+  const active = new NativeSet<object>()
+  for (let cursor = frame; cursor !== undefined; cursor = cursor.parent)
+    addAncestor(active, cursor.value)
+  return active
+}
+
+function getArrayLength(value: unknown[]): number {
+  const truncatedLength = trunc(value.length)
+  const length = truncatedLength > 0 ? min(truncatedLength, maxSafeInteger) : 0
+  // Above this threshold even the smallest possible output exceeds 33 million code units.
+  if (length >= 2 ** 24) checkNativeArrayLength(length)
+  return length
+}
+
+function resolveValue(
+  key: number | string,
+  value: unknown,
+): string | Record<string, unknown> | undefined {
+  if (isObjectLike(value) || typeof value === 'function' || typeof value === 'bigint') {
+    // Look up properties on a boxed bigint, but pass the primitive to accessors.
+    const target = typeof value === 'bigint' ? box(value) : value
+    const toJSON: unknown = getProperty(target, 'toJSON', value)
+    if (typeof toJSON === 'function') value = applyFunction(toJSON, value, [`${key}`])
   }
 
-  return undefined
+  if (value === null) return 'null'
+  if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (typeof value === 'string') return quoteString(value)
+  if (typeof value === 'number') return isFiniteNumber(value) ? `${value}` : 'null'
+  if (typeof value === 'bigint') return serializeWithoutObjectProperties(value)
+  // A function still present after its hook does not have a JSON representation.
+  return isObjectLike(value) ? value : undefined
 }
 
 /**
@@ -305,9 +263,7 @@ function serializeValue(
  * a circular reference, or encounters a `bigint` that remains after `toJSON` handling.
  */
 export function canonicalize(value: unknown): string {
-  const state: SerializationState = { stack: new NativeSet() }
-
-  const output = serializeValue(state, '', value)
+  const output = serialize(value)
   if (output === undefined) {
     throw new NativeTypeError('Value is not JSON serializable')
   }

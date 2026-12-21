@@ -28,6 +28,44 @@ function expectNoThrowParity(factory: () => unknown): void {
   expect(() => canonicalize(factory())).not.toThrow()
 }
 
+describe('deep-container-traversal', () => {
+  it('serializes-a-deep-mixed-value-returned-by-tojson', () => {
+    const depth = 6000
+    let value: unknown = 1
+    for (let index = 0; index < depth; index += 1) {
+      value = { x: [value] }
+    }
+
+    expect(canonicalize({ toJSON: () => value })).toBe(
+      '{"x":['.repeat(depth) + '1' + ']}'.repeat(depth),
+    )
+  })
+
+  it('can-revisit-a-shared-value-after-unwinding-a-deep-branch', () => {
+    const shared = { value: 1 }
+    const depth = 16
+    let branch: unknown = shared
+    for (let index = 0; index < depth; index += 1) {
+      branch = [branch]
+    }
+
+    expect(canonicalize([branch, shared])).toBe(
+      '['.repeat(depth + 1) + '{"value":1}' + ']'.repeat(depth) + ',{"value":1}]',
+    )
+  })
+
+  it('reports-an-active-ancestor-in-a-deep-value-as-a-cycle', () => {
+    const ancestor: unknown[] = []
+    let child: unknown = ancestor
+    for (let index = 0; index < 6000; index += 1) {
+      child = { x: [child] }
+    }
+    ancestor.push(child)
+
+    expect(() => canonicalize(ancestor)).toThrow(TypeError)
+  })
+})
+
 describe('circular-structure-behavior-parity', () => {
   it('throws-for-direct-object-self-reference', () => {
     expectThrowParity(() => {

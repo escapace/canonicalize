@@ -96,6 +96,28 @@ describe('fixture-inspired-property-tests', () => {
     )
   })
 
+  it.each([12, 13])('sorts-%i-members-without-reordering-hooks', (keyCount) => {
+    const keys = Array.from(
+      { length: keyCount },
+      (_, index) => `key-${String(index).padStart(2, '0')}`,
+    )
+    const visits: string[] = []
+    const input: Record<string, unknown> = {}
+    for (const key of keys.toReversed()) {
+      input[key] = {
+        toJSON(property: string) {
+          visits.push(property)
+          return property
+        },
+      }
+    }
+
+    const expected =
+      '{' + keys.map((key) => `${JSON.stringify(key)}:${JSON.stringify(key)}`).join(',') + '}'
+    expect(canonicalize(input)).toBe(expected)
+    expect(visits).toEqual(keys.toReversed())
+  })
+
   it('unicode-canonicalization-preserves-unnormalized-string-values', () => {
     const value = 'A\u030A'
     const output = canonicalize({ Unnormalized: value })
