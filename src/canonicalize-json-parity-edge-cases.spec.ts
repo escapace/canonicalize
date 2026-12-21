@@ -326,6 +326,36 @@ describe('json-parity-edge-cases', () => {
 
       expect(() => canonicalize(value)).toThrow('boom')
     })
+
+    it('propagates-the-exact-thrown-value-and-does-not-visit-later-siblings', () => {
+      const reason = { code: 'hook failed' }
+      const visits: string[] = []
+      const value = {
+        a: [
+          {
+            toJSON() {
+              visits.push('hook')
+              // oxlint-disable-next-line typescript/only-throw-error -- Cover arbitrary thrown values.
+              throw reason
+            },
+          },
+        ],
+        get b() {
+          visits.push('later sibling')
+          return 1
+        },
+      }
+
+      let caught: unknown
+      try {
+        canonicalize(value)
+      } catch (error) {
+        caught = error
+      }
+
+      expect(caught).toBe(reason)
+      expect(visits).toEqual(['hook'])
+    })
   })
 
   describe('bigint-corner-cases', () => {
@@ -419,9 +449,39 @@ describe('json-parity-edge-cases', () => {
       // Canonical output order differs, but getter side effects should match JSON traversal semantics.
       expect(canonicalize(value)).toEqual('{"a":1,"b":1}')
     })
+
+    it('keeps-the-original-key-list-but-reads-values-after-an-earlier-hook-mutates-them', () => {
+      const value: Record<string, unknown> = {}
+      value.z = {
+        toJSON() {
+          delete value.b
+          value.a = 3
+          value.added = 4
+          return 1
+        },
+      }
+      value.b = 2
+      value.a = 0
+
+      expect(canonicalize(value)).toEqual('{"a":3,"z":1}')
+    })
   })
 
   describe('array-specific-edge-cases', () => {
+    it('keeps-the-original-array-length-when-an-earlier-hook-shortens-it', () => {
+      const value = [
+        {
+          toJSON() {
+            value.length = 1
+            return 7
+          },
+        },
+        8,
+      ]
+
+      expect(canonicalize(value)).toEqual('[7,null]')
+    })
+
     it('serializes-sparse-holes-as-null', () => {
       const input: unknown[] = []
       input.length = 2

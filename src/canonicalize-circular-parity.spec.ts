@@ -94,6 +94,31 @@ describe('circular-structure-behavior-parity', () => {
     })
   })
 
+  it('visits-a-shared-hook-and-its-result-once-per-branch-in-traversal-order', () => {
+    const keys: string[] = []
+    const result = { ok: true }
+    const shared = {
+      toJSON(key: string) {
+        keys.push(key)
+        return result
+      },
+    }
+    const input: Record<string, unknown> = {}
+    input.z = [shared]
+    input.a = shared
+
+    expect(canonicalize(input)).toEqual('{"a":{"ok":true},"z":[{"ok":true}]}')
+    expect(keys).toEqual(['0', 'a'])
+  })
+
+  it('throws-when-tojson-returns-an-active-ancestor', () => {
+    const ancestor: { child?: unknown } = {}
+    ancestor.child = { toJSON: () => ancestor }
+
+    expect(() => canonicalize(ancestor)).toThrow(TypeError)
+    expect(() => JSON.stringify(ancestor)).toThrow(TypeError)
+  })
+
   it('does-not-throw-when-tojson-breaks-a-potential-cycle', () => {
     expectNoThrowParity(() => {
       const value: { self?: unknown; toJSON: () => { ok: boolean } } = {
