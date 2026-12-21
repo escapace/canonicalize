@@ -1,6 +1,6 @@
 {
   "name": "@escapace/canonicalize",
-  "description": "Deterministic JSON serializer for JSON-like values that canonicalizes object key order and preserves JSON.stringify value semantics.",
+  "description": "Serializes values to canonical JSON using JSON.stringify rules, with sorted object keys and a required top-level result.",
   "version": "0.0.0",
   "author": {
     "name": "escapace",

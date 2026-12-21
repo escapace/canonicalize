@@ -6,8 +6,7 @@ import { canonicalize } from './index.ts'
 
 const encodeUtf8 = (value: string) => new TextEncoder().encode(value)
 
-const toHex = (value?: string | Uint8Array) =>
-  value === undefined ? undefined : Buffer.from(value).toString('hex')
+const toHex = (value: string | Uint8Array) => Buffer.from(value).toString('hex')
 
 const decodeBase66 = (value: string): string => Buffer.from(value, 'base64').toString('utf8')
 
@@ -92,6 +91,6 @@ it.each(Object.entries(fixtures))('fixture-%s-matches-expected-canonical-output'
 
   expect(output).toEqual(expected)
 
-  const hexSource = fixture.useUtf8BytesForHex ? encodeUtf8(output ?? '') : output
+  const hexSource = fixture.useUtf8BytesForHex ? encodeUtf8(output) : output
   expect(toHex(hexSource)).toEqual(expectedHex)
 })

@@ -3,7 +3,107 @@ import { describe, expect, it } from 'vitest'
 
 import { canonicalize } from './index.ts'
 
+function arrayProxyReportingLength(length: unknown): unknown[] {
+  const child = {
+    toJSON(key: string) {
+      return key
+    },
+  }
+  return new Proxy([child], {
+    get(target, key, receiver: unknown): unknown {
+      if (key === 'length') return length
+      if (key === '1') throw new Error('unexpected second index visit')
+      return Reflect.get(target, key, receiver)
+    },
+  })
+}
+
 describe('json-parity-edge-cases', () => {
+  describe('built-ins-replaced-by-user-code', () => {
+    it.each([
+      { title: 'toJSON', wrap: (read: () => unknown) => ({ x: { toJSON: read } }) },
+      {
+        title: 'property-getter',
+        wrap: (read: () => unknown): object =>
+          Object.defineProperty({}, 'x', { enumerable: true, get: read }),
+      },
+      {
+        title: 'proxy-get-trap',
+        wrap: (read: () => unknown) =>
+          new Proxy(
+            { x: null },
+            {
+              get(target, key, receiver: unknown): unknown {
+                return key === 'x' ? read() : Reflect.get(target, key, receiver)
+              },
+            },
+          ),
+      },
+      {
+        title: 'array-length-coercion-hook',
+        wrap: (read: () => unknown) => {
+          const get = Reflect.get
+          const length = {
+            [Symbol.toPrimitive]() {
+              read()
+              return 1
+            },
+          }
+          const array = new Proxy([3], {
+            get(target, key, receiver: unknown): unknown {
+              return key === 'length' ? length : get(target, key, receiver)
+            },
+          })
+          return { x: { 10: 1, 2: array } }
+        },
+      },
+    ])('keeps-using-native-operations-after-a-$title-replaces-them', ({ wrap }) => {
+      const targets = [
+        [Array, 'isArray'],
+        [Array.prototype, 'sort'],
+        [JSON, 'stringify'],
+        [Map.prototype, 'get'],
+        [Map.prototype, 'set'],
+        [Math, 'trunc'],
+        [Number, 'isFinite'],
+        [Object, 'keys'],
+        [Reflect, 'apply'],
+        [Reflect, 'get'],
+        [Set.prototype, 'add'],
+        [Set.prototype, 'delete'],
+        [Set.prototype, 'has'],
+        [globalThis, 'String'],
+      ] as const
+      const originals = targets.map(([target, key]) => {
+        const descriptor = Object.getOwnPropertyDescriptor(target, key)
+        if (descriptor === undefined) throw new Error(`Missing built-in ${key}`)
+        return { descriptor, key, target }
+      })
+      const error = new Error('serializer called a replacement built-in')
+      const replacement = () => {
+        throw error
+      }
+      const input = { 10: 1, 2: [wrap(read), 8] }
+
+      function read() {
+        for (const { key, target } of originals) {
+          Object.defineProperty(target, key, { value: replacement })
+        }
+        return { 10: 1, 2: [3] }
+      }
+
+      let output: string
+      try {
+        output = canonicalize(input)
+      } finally {
+        for (const { descriptor, key, target } of originals) {
+          Object.defineProperty(target, key, descriptor)
+        }
+      }
+      expect(output).toEqual('{"10":1,"2":[{"x":{"10":1,"2":[3]}},8]}')
+    })
+  })
+
   describe('tojson-key-invocation-semantics', () => {
     it('uses-empty-key-at-root-property-name-in-objects-and-string-index-in-arrays', () => {
       const calls: string[] = []
@@ -61,6 +161,70 @@ describe('json-parity-edge-cases', () => {
       expect(canonicalize(value)).toEqual('1')
     })
 
+    it('uses-an-inherited-tojson-hook-on-a-function-in-all-contexts', () => {
+      const value = Math.max.bind(null)
+      const prototype = {}
+      Object.setPrototypeOf(prototype, Function.prototype)
+      let gets = 0
+      Object.defineProperty(prototype, 'toJSON', {
+        get() {
+          expect(this).toBe(value)
+          gets += 1
+          return function (this: unknown, key: string) {
+            expect(this).toBe(value)
+            return key
+          }
+        },
+      })
+      Object.setPrototypeOf(value, prototype)
+
+      expect(canonicalize(value)).toEqual('""')
+      expect(canonicalize({ value })).toEqual('{"value":"value"}')
+      expect(canonicalize([value])).toEqual('["0"]')
+      expect(gets).toEqual(3)
+    })
+
+    it('calls-a-function-values-own-tojson-hook-even-if-the-hook-shadows-call', () => {
+      const toJSON = Object.assign(() => 42, { call: null })
+      const value = Object.assign(() => 1, { toJSON })
+
+      expect(canonicalize(value)).toEqual('42')
+    })
+
+    it('propagates-an-error-from-a-function-values-tojson-getter-in-an-array', () => {
+      const value = Object.defineProperty(() => 1, 'toJSON', {
+        get() {
+          throw new Error('callable toJSON getter failed')
+        },
+      })
+
+      expect(() => canonicalize([value])).toThrow('callable toJSON getter failed')
+    })
+
+    it('does-not-read-a-parent-constructor-while-visiting-a-child-hook', () => {
+      const child = { toJSON: () => 1 }
+      const input = Object.defineProperty({ child }, 'constructor', {
+        get() {
+          child.toJSON = () => 2
+          return Object
+        },
+      })
+
+      const expected = JSON.stringify(input)
+      expect(canonicalize(input)).toEqual(expected)
+    })
+
+    it('does-not-read-tostringtag-on-a-tojson-result', () => {
+      const result = Object.defineProperty({ x: 1 }, Symbol.toStringTag, {
+        get() {
+          throw new Error('unexpected tag lookup')
+        },
+      })
+      const input = { toJSON: () => result }
+
+      expect(canonicalize(input)).toEqual(JSON.stringify(input))
+    })
+
     it('accepts-cross-realm-tojson-functions', () => {
       const context = vm.createContext({})
       // oxlint-disable-next-line typescript/no-unsafe-assignment
@@ -71,35 +235,16 @@ describe('json-parity-edge-cases', () => {
   })
 
   describe('tojson-return-value-matrix', () => {
-    it('handles-undefined-return-values-across-root-object-array-contexts', () => {
-      const value = {
-        toJSON() {
-          return undefined
-        },
-      }
-      expect(canonicalize(value)).toEqual(undefined)
-      expect(canonicalize({ value })).toEqual('{}')
-      expect(canonicalize([value])).toEqual('[null]')
-    })
-
-    it('handles-function-return-values-across-root-object-array-contexts', () => {
-      const value = {
-        toJSON() {
-          return () => 1
-        },
-      }
-      expect(canonicalize(value)).toEqual(undefined)
-      expect(canonicalize({ value })).toEqual('{}')
-      expect(canonicalize([value])).toEqual('[null]')
-    })
-
-    it('handles-symbol-return-values-across-root-object-array-contexts', () => {
-      const value = {
-        toJSON() {
-          return Symbol('s')
-        },
-      }
-      expect(canonicalize(value)).toEqual(undefined)
+    it.each([
+      { title: 'undefined', toJSON: () => undefined },
+      {
+        title: 'function-with-a-hook-that-must-not-be-called-again',
+        toJSON: () => Object.assign(() => 1, { toJSON: () => 42 }),
+      },
+      { title: 'symbol', toJSON: () => Symbol('s') },
+    ])('handles-$title-return-values-across-root-object-array-contexts', ({ toJSON }) => {
+      const value = { toJSON }
+      expect(() => canonicalize(value)).toThrow(TypeError)
       expect(canonicalize({ value })).toEqual('{}')
       expect(canonicalize([value])).toEqual('[null]')
     })
@@ -194,14 +339,18 @@ describe('json-parity-edge-cases', () => {
       expect(() => canonicalize(new Object(2n))).toThrow(TypeError)
     })
 
-    it('supports-bigint-serialization-in-root-array-object-contexts-when-bigint-prototype-tojson-is-defined', () => {
+    it('uses-the-bigint-primitive-as-the-tojson-getter-and-hook-receiver', () => {
       const bigintPrototype = BigInt.prototype as object
       const originalDescriptor = Object.getOwnPropertyDescriptor(bigintPrototype, 'toJSON')
 
       Object.defineProperty(bigintPrototype, 'toJSON', {
         configurable: true,
-        value(this: bigint) {
-          return this.toString()
+        get(this: bigint) {
+          expect(typeof this).toBe('bigint')
+          return function (this: bigint) {
+            expect(typeof this).toBe('bigint')
+            return this === 2n ? this.toString() : undefined
+          }
         },
       })
 
@@ -209,6 +358,9 @@ describe('json-parity-edge-cases', () => {
         expect(canonicalize(2n)).toEqual('"2"')
         expect(canonicalize([2n])).toEqual('["2"]')
         expect(canonicalize({ x: 2n })).toEqual('{"x":"2"}')
+        expect(() => canonicalize(3n)).toThrow(TypeError)
+        expect(canonicalize([3n])).toEqual('[null]')
+        expect(canonicalize({ x: 3n })).toEqual('{}')
       } finally {
         if (originalDescriptor === undefined) {
           Reflect.deleteProperty(bigintPrototype, 'toJSON')
@@ -293,6 +445,34 @@ describe('json-parity-edge-cases', () => {
     })
   })
 
+  describe('array-proxy-length', () => {
+    it.each([-1, -Infinity, Number.NaN, 0.5, 1.5, '1', { [Symbol.toPrimitive]: () => 1 }])(
+      'visits-the-same-indices-as-json-stringify-for-length-%s',
+      (length) => {
+        const input = arrayProxyReportingLength(length)
+        expect(canonicalize(input)).toEqual(JSON.stringify(input))
+      },
+    )
+
+    it('propagates-a-typeerror-for-a-bigint-length', () => {
+      const input = arrayProxyReportingLength(1n)
+      expect(() => JSON.stringify(input)).toThrow(TypeError)
+      expect(() => canonicalize(input)).toThrow(TypeError)
+    })
+
+    it('propagates-an-index-error-after-the-native-runtime-accepts-the-length', () => {
+      const input = arrayProxyReportingLength(2 ** 24)
+      expect(() => JSON.stringify(input)).toThrow('unexpected second index visit')
+      expect(() => canonicalize(input)).toThrow('unexpected second index visit')
+    })
+
+    it('defers-unrepresentable-output-lengths-to-the-native-runtime', () => {
+      const input = arrayProxyReportingLength(Infinity)
+      expect(() => JSON.stringify(input)).toThrow(RangeError)
+      expect(() => canonicalize(input)).toThrow(RangeError)
+    })
+  })
+
   describe('number-string-encoding-edge-cases', () => {
     it('serializes-nan-infinity-infinity-as-null', () => {
       expect(canonicalize([Number.NaN, Infinity, -Infinity])).toEqual('[null,null,null]')
@@ -328,6 +508,21 @@ describe('json-parity-edge-cases', () => {
 
       expect(canonicalize(numberWrapper)).toEqual('7')
       expect(canonicalize(stringWrapper)).toEqual('"y"')
+    })
+
+    it('unboxes-a-tojson-result-even-if-the-wrapper-shadows-constructor', () => {
+      const result: object = Object.defineProperty(new Object(7), 'constructor', { value: Object })
+      const input = { toJSON: () => result }
+
+      expect(canonicalize(input)).toEqual(JSON.stringify(input))
+    })
+
+    it('throws-when-a-boxed-number-returned-by-tojson-converts-to-bigint', () => {
+      const result: object = Object.assign(new Object(7), { [Symbol.toPrimitive]: () => 8n })
+      const input = { toJSON: () => result }
+
+      expect(() => JSON.stringify(input)).toThrow(TypeError)
+      expect(() => canonicalize(input)).toThrow(TypeError)
     })
 
     it('propagates-symbol-toprimitive-errors-for-number-string-wrappers', () => {
@@ -370,15 +565,11 @@ describe('json-parity-edge-cases', () => {
         return
       }
 
-      expect(canonicalize({ value: jsonWithRaw.rawJSON('123') })).toEqual('{"value":123}')
+      expect(canonicalize({ value: jsonWithRaw.rawJSON('1.2300') })).toEqual('{"value":1.2300}')
     })
 
-    it('falls-back-to-object-serialization-if-a-raw-json-like-value-exposes-non-string-rawjson', () => {
-      const input = { rawJSON: 123 }
-
-      // Baseline parity for standard behavior.
-      expect(canonicalize(input)).toEqual(JSON.stringify(input))
-
+    it('does-not-use-json-israwjson-to-brand-plain-objects', () => {
+      const input = { rawJSON: '123' }
       const jsonWithRaw = JSON as {
         isRawJSON?: (value: unknown) => boolean
       } & typeof JSON
@@ -387,8 +578,6 @@ describe('json-parity-edge-cases', () => {
       jsonWithRaw.isRawJSON = () => true
 
       try {
-        // Defensive branch check: even if detected as raw-json-like, non-string rawJSON
-        // must not be emitted directly and should serialize as a normal object.
         expect(canonicalize(input)).toEqual(JSON.stringify(input))
       } finally {
         if (originalIsRawJSON === undefined) {

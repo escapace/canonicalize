@@ -6,11 +6,9 @@ import { canonicalize } from './index.ts'
 describe('canonicalize', () => {
   describe('matches-json-stringify-behavior-for-scalar-and-special-values', () => {
     it.each([
-      { expected: undefined, input: undefined, title: 'undefined' },
       { expected: 'null', input: null, title: 'null' },
       { expected: 'true', input: true, title: 'boolean-true' },
       { expected: 'false', input: false, title: 'boolean-false' },
-      { expected: undefined, input: Symbol('hello world'), title: 'symbol' },
       { expected: '42', input: 42, title: 'number' },
       { expected: '"foo"', input: 'foo', title: 'string' },
       { expected: '"€"', input: '\u20AC', title: 'unicode-character' },
@@ -18,9 +16,12 @@ describe('canonicalize', () => {
       expect(canonicalize(input)).toEqual(expected)
     })
 
-    it('returns-undefined-for-top-level-function-values', () => {
-      const value = () => 'hello'
-      expect(canonicalize(value)).toEqual(undefined)
+    it.each([
+      { input: undefined, title: 'undefined' },
+      { input: Symbol('hello world'), title: 'symbol' },
+      { title: 'function', input: () => 'hello' },
+    ])('throws-for-top-level-$title', ({ input }) => {
+      expect(() => canonicalize(input)).toThrow(TypeError)
     })
 
     it('serializes-nan-and-infinity-in-arrays-as-null', () => {
@@ -257,7 +258,7 @@ describe('canonicalize', () => {
         },
       }
 
-      expect(canonicalize(value)).toEqual(undefined)
+      expect(() => canonicalize(value)).toThrow(TypeError)
       expect(canonicalize({ value })).toEqual('{}')
       expect(canonicalize([value])).toEqual('[null]')
     })

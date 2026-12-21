@@ -14,7 +14,7 @@ function expectParity(value: unknown): void {
 }
 
 // ---------------------------------------------------------------------------
-// Suite 1 — Callable object forms that produce undefined at root
+// Suite 1 — Callable object forms with no JSON representation
 //
 // Arrow, named, async, generator, class constructor, built-in, and bound
 // functions all satisfy IsCallable. None of them match any of the early-exit
@@ -74,9 +74,9 @@ describe('callable-objects-produce-undefined', () => {
 
   describe('at-root', () => {
     cases.forEach(({ factory, label }) => {
-      it(`${label}-returns-undefined-at-root`, () => {
+      it(`${label}-throws-typeerror-at-root`, () => {
         const value = factory()
-        expect(canonicalize(value)).toEqual(undefined)
+        expect(() => canonicalize(value)).toThrow(TypeError)
         expect(JSON.stringify(value)).toEqual(undefined)
       })
     })
@@ -112,9 +112,9 @@ describe('callable-objects-produce-undefined', () => {
 // test in canonicalize-json-parity-core); the root and property cases are new.
 // ---------------------------------------------------------------------------
 
-describe('global-symbol-produces-undefined', () => {
-  it('symbol-for-returns-undefined-at-root', () => {
-    expect(canonicalize(Symbol.for('canonicalize-test'))).toEqual(undefined)
+describe('global-symbol-with-no-json-representation', () => {
+  it('symbol-for-throws-typeerror-at-root', () => {
+    expect(() => canonicalize(Symbol.for('canonicalize-test'))).toThrow(TypeError)
     expect(JSON.stringify(Symbol.for('canonicalize-test'))).toEqual(undefined)
   })
 
@@ -137,8 +137,8 @@ describe('global-symbol-produces-undefined', () => {
 // ---------------------------------------------------------------------------
 
 describe('symbol-primitive-vs-symbol-object-asymmetry', () => {
-  it('symbol-primitive-returns-undefined-at-root', () => {
-    expect(canonicalize(Symbol('asym'))).toEqual(undefined)
+  it('symbol-primitive-throws-typeerror-at-root', () => {
+    expect(() => canonicalize(Symbol('asym'))).toThrow(TypeError)
     expect(JSON.stringify(Symbol('asym'))).toEqual(undefined)
   })
 
@@ -185,11 +185,11 @@ describe('symbol-primitive-vs-symbol-object-asymmetry', () => {
 // ---------------------------------------------------------------------------
 
 describe('cross-realm-function-value', () => {
-  it('cross-realm-function-returns-undefined-at-root', () => {
+  it('cross-realm-function-throws-typeerror-at-root', () => {
     const context = vm.createContext({})
     const function_ = vm.runInContext('(function crossRealm() {})', context) as unknown
 
-    expect(canonicalize(function_)).toEqual(undefined)
+    expect(() => canonicalize(function_)).toThrow(TypeError)
     expect(JSON.stringify(function_)).toEqual(undefined)
   })
 
@@ -210,24 +210,16 @@ describe('cross-realm-function-value', () => {
     expect(JSON.stringify([function_])).toEqual('[null]')
   })
 
-  it('cross-realm-arrow-function-returns-undefined-at-root', () => {
+  it('cross-realm-arrow-function-throws-typeerror-at-root', () => {
     const context = vm.createContext({})
     const function_ = vm.runInContext('(() => {})', context) as unknown
 
-    expect(canonicalize(function_)).toEqual(undefined)
+    expect(() => canonicalize(function_)).toThrow(TypeError)
     expect(JSON.stringify(function_)).toEqual(undefined)
   })
 })
 
-// ---------------------------------------------------------------------------
-// Suite 5 — Bidirectional parity property
-//
-// canonicalize must return undefined if and only if JSON.stringify returns
-// undefined, for every value in the undefined-producing domain.
-// The two directions are kept separate so a failure identifies which side broke.
-// ---------------------------------------------------------------------------
-
-describe('bidirectional-undefined-parity', () => {
+describe('root-serialization-outcomes', () => {
   const undefinedCases: Array<{ label: string; factory: () => unknown }> = [
     { label: 'undefined', factory: () => undefined },
     { label: 'symbol', factory: () => Symbol('parity') },
@@ -254,18 +246,14 @@ describe('bidirectional-undefined-parity', () => {
     { label: 'tojson-returns-function', factory: () => ({ toJSON: () => () => 1 }) },
   ]
 
-  it('canonicalize-returns-undefined-when-json-stringify-does', () => {
-    for (const { factory, label } of undefinedCases) {
+  it.each(undefinedCases)(
+    'throws-when-json-stringify-returns-undefined-for-$label',
+    ({ factory }) => {
       const value = factory()
-      const jsonResult = JSON.stringify(value)
-      const canonResult = canonicalize(value)
-
-      expect(canonResult, `${label}: canonicalize should return undefined`).toEqual(undefined)
-      expect(jsonResult, `${label}: JSON.stringify should return undefined`).toEqual(undefined)
-    }
-  })
-
-  // Inverse direction: values that always produce a string must not produce undefined.
+      expect(JSON.stringify(value)).toBeUndefined()
+      expect(() => canonicalize(value)).toThrow(TypeError)
+    },
+  )
   const alwaysStringCases: Array<{ label: string; factory: () => unknown }> = [
     { label: 'null', factory: () => null },
     { label: 'true', factory: () => true },
@@ -289,31 +277,17 @@ describe('bidirectional-undefined-parity', () => {
     { label: 'set', factory: () => new Set([1]) },
   ]
 
-  it('canonicalize-does-not-return-undefined-when-json-stringify-does-not', () => {
-    for (const { factory, label } of alwaysStringCases) {
-      const value = factory()
-      const jsonResult = JSON.stringify(value)
-      const canonResult = canonicalize(value)
-
-      expect(jsonResult, `${label}: JSON.stringify should return a string`).not.toEqual(undefined)
-      expect(canonResult, `${label}: canonicalize should return a string`).not.toEqual(undefined)
-    }
+  it.each(alwaysStringCases)('returns-json-text-for-$label', ({ factory }) => {
+    const value = factory()
+    const jsonResult = JSON.stringify(value)
+    expect(jsonResult).toBeTypeOf('string')
+    expect(canonicalize(value)).toEqual(jsonResult)
   })
 })
 
-// ---------------------------------------------------------------------------
-// Suite 6 — Symbol-keyed properties (key exclusion, not value exclusion)
-//
-// Properties with symbol keys are excluded by Object.keys enumeration
-// before SerializeJSONProperty is ever called. The object still serialises
-// to a string — "{}". This must not be confused with the undefined return
-// that occurs when the *value* is a Symbol primitive.
-// ---------------------------------------------------------------------------
-
-describe('symbol-keyed-properties-produce-string-not-undefined', () => {
+describe('symbol-keyed-properties', () => {
   it('object-with-only-symbol-keys-serialises-as-empty-object-string', () => {
     const input = { [Symbol('j')]: 42, [Symbol('k')]: 'v' }
-    // Return is a string, not undefined.
     expect(canonicalize(input)).toEqual('{}')
     expectParity(input)
   })
@@ -324,10 +298,5 @@ describe('symbol-keyed-properties-produce-string-not-undefined', () => {
     Object.setPrototypeOf(input, null)
     expect(canonicalize(input)).toEqual('{"visible":"yes"}')
     expectParity(input)
-  })
-
-  it('symbol-keyed-object-return-is-string-not-undefined', () => {
-    const result = canonicalize({ [Symbol('k')]: 'v' })
-    expect(typeof result).toEqual('string')
   })
 })

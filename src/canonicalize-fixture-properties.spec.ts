@@ -71,7 +71,6 @@ describe('fixture-inspired-property-tests', () => {
     for (let index = 0; index < 20; index += 1) {
       const input = buildObjectFromEntries(shuffle(entries, random))
       const output = canonicalize(input)
-      assert(output !== undefined)
       const parsed: unknown = JSON.parse(output)
       assert(typeof parsed === 'object' && parsed !== null)
       expect(Object.keys(parsed)).toEqual(expectedKeyOrder)
@@ -100,7 +99,6 @@ describe('fixture-inspired-property-tests', () => {
   it('unicode-canonicalization-preserves-unnormalized-string-values', () => {
     const value = 'A\u030A'
     const output = canonicalize({ Unnormalized: value })
-    assert(output !== undefined)
     const parsed: unknown = JSON.parse(output)
 
     expect(parsed).toEqual({ Unnormalized: value })
@@ -114,7 +112,6 @@ describe('fixture-inspired-property-tests', () => {
 
     const jsonStringify = JSON.stringify(input)
     const canonical = canonicalize(input)
-    assert(canonical !== undefined)
 
     expect(JSON.parse(canonical)).toEqual(JSON.parse(jsonStringify))
   })

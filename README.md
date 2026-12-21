@@ -1,6 +1,6 @@
 # @escapace/canonicalize
 
-Deterministic JSON serializer for JSON-like values that canonicalizes object key order and preserves JSON.stringify value semantics. Key ordering uses lexicographic string code-unit order; for string keys this matches `Object.keys(obj).sort()`.
+Serializes JavaScript values to canonical JSON text or throws if serialization fails. Object keys are sorted in lexicographic string code-unit order, like `Object.keys(obj).sort()`.
 
 ## Install
 
@@ -25,7 +25,7 @@ const output = canonicalize(value)
 
 ## Behavioral contract
 
-When the return value is a string, the output is valid JSON and `JSON.parse(output)` succeeds.
+A successful call returns valid JSON text.
 
 For supported domains, value-handling semantics follow `JSON.stringify`, including:
 
@@ -37,27 +37,35 @@ For supported domains, value-handling semantics follow `JSON.stringify`, includi
 - typed-array object-style serialization,
 - circular-structure failure with `TypeError`.
 
-### `undefined`, function, and symbol handling (by context)
+### `toJSON` hooks
 
-Values with no JSON representation — `undefined`, symbols, and functions — propagate differently
-depending on where they appear:
+Like `JSON.stringify`, `canonicalize` looks up `toJSON` on objects (including functions) and
+`bigint` values. If the hook is callable, `canonicalize` uses its return value without calling
+`toJSON` again on that result. The hook receives the original value as `this` and the property
+name, array index as a string, or an empty string at the top level.
 
-- Root: returns `undefined`.
-- Object property: omitted from output.
-- Array element: becomes `"null"`.
+The serializer captures its built-in operations when the module loads. A hook, getter, proxy
+trap, or coercion can still change the input or have other side effects, but it cannot replace
+those captured operations. This does not protect against changes made before the module loads.
+
+### Values with no JSON representation
+
+If the value has no JSON representation after `toJSON` handling, `canonicalize` throws a
+`TypeError` at the top level, omits the value from an object, or writes `null` in an array.
+This applies to `undefined`, symbols, and any function still present after hook handling.
 
 ```ts
-canonicalize(undefined) // undefined
+canonicalize(undefined) // throws TypeError
+canonicalize({ toJSON: () => undefined }) // throws TypeError
 canonicalize({ keep: 1, drop: undefined }) // '{"keep":1}'
 canonicalize([1, undefined, 2]) // '[1,null,2]'
 ```
 
-For TypeScript callers, `null`, `boolean`, `number`, and `string` inputs have a narrowed return
-type of `string`. Object and `bigint` inputs remain `string | undefined` because their outcome
-depends on `toJSON` dispatch at runtime.
-
 ## Intentional differences from `JSON.stringify`
 
+- No top-level JSON text means `TypeError` instead of an `undefined` return. This follows the
+  [WHATWG Infra JSON serialization rule](https://infra.spec.whatwg.org/#serialize-a-javascript-value-to-a-json-string)
+  used by `Response.json()`.
 - Object keys are emitted in canonical lexicographic order (string code-unit order).
 - Replacer and spacing parameters are not part of the API.
 
@@ -80,7 +88,8 @@ canonicalize(2n)
 // throws TypeError
 ```
 
-If `BigInt.prototype.toJSON` is defined, returned values from that hook are serialized, matching JSON behavior.
+If `BigInt.prototype.toJSON` is callable, `canonicalize` uses its return value. A result with no
+JSON representation follows the [same rules as any other value](#values-with-no-json-representation).
 
 ### Circular structures
 
@@ -94,18 +103,29 @@ canonicalize(value)
 
 ### Raw JSON runtime support
 
-When runtime support exists for `JSON.rawJSON` and `JSON.isRawJSON`, raw payload text is emitted from raw JSON values when `value.rawJSON` is a string.
+If the runtime supports `JSON.rawJSON`, `canonicalize` preserves the text of native raw JSON values, including number spellings such as `1.2300`. An ordinary object with a `rawJSON` property is still serialized as an object.
 
-When runtime support is not available, values are serialized with standard object/primitive rules.
+## Migrating from earlier versions
+
+If a missing input is expected, handle it before calling `canonicalize`. For example, replace
+`canonicalize(value) ?? fallback` with `value === undefined ? fallback : canonicalize(value)`
+if `undefined` is the only case where you expect no output. If a `toJSON` hook intentionally
+returns `undefined` at the top level, decide whether to skip serialization before calling instead.
+Don't catch every `TypeError` as a missing value: circular references and unsupported `bigint`
+values also throw `TypeError`.
+
+Earlier versions ignored `toJSON` hooks on functions. Those hooks now run just as they do with
+`JSON.stringify`. If you relied on those functions being ignored, remove or replace them before
+serialization.
 
 # API
 
-## function canonicalize [↗](src/index.ts#L293-L303 'canonicalize')
+## function canonicalize [↗](src/index.ts#L307 'canonicalize')
 
 Converts a value to a canonical JSON string with object keys in lexicographic order.
 
 ```typescript
-export declare function canonicalize(value: unknown): string | undefined
+export declare function canonicalize(value: unknown): string
 ```
 
 ### Parameters
@@ -116,26 +136,9 @@ export declare function canonicalize(value: unknown): string | undefined
 
 ### Returns
 
-A canonical JSON string, or `undefined` when the input has no JSON representation.
+Canonical JSON text.
 
 ### Throws
 
-1. TypeError When a `BigInt` value is encountered without `BigInt.prototype.toJSON` defined.
-2. TypeError When the input contains a circular object reference.
-
-### Remarks
-
-Value semantics follow `JSON.stringify` for the supported domain, including `toJSON` lookup and invocation, boxed-primitive coercion, sparse-array traversal, `Date` conversion via `Date.prototype.toJSON`, and circular-structure detection.
-
-Non-serializable values — `undefined`, symbols, and functions — yield `undefined` rather than a string. The enclosing container determines how that result propagates:
-
-- At root, the function returns `undefined`.
-- As an object property value, the property is omitted from output.
-- As an array element, the element is serialized as `"null"`.
-
-Two behaviors differ intentionally from `JSON.stringify`:
-
-- Object keys are emitted in lexicographic string code-unit order, equivalent to `Object.keys(obj).sort()`. Integer-like keys follow the same order rather than the numeric-first ordering that `JSON.stringify` applies.
-- Replacer and spacing parameters are not supported.
-
-The return type is narrowed for primitive inputs whose outcome is determined before any `toJSON` call: `null`, `boolean`, `number`, and `string` inputs return `string`; `undefined` and `symbol` inputs return `undefined`. Object and `bigint` inputs remain `string | undefined` because their outcome depends on `toJSON` dispatch, which TypeScript cannot inspect statically.
+`TypeError` if serialization produces no top-level JSON text, encounters a circular reference,
+or encounters a `bigint` that remains after `toJSON` handling.

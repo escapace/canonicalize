@@ -1,16 +1,51 @@
 /* oxlint-disable typescript/no-unsafe-assignment */
 /* oxlint-disable typescript/no-explicit-any */
 
-type JsonRawSupport = {
-  isRawJSON?: (value: unknown) => boolean
-} & typeof JSON
-
 interface SerializationState {
   readonly stack: Set<object>
-  readonly isRawJSON: (value: unknown) => boolean
 }
 
-const BIGINT_SERIALIZE_ERROR_MESSAGE = 'Do not know how to serialize a BigInt'
+// Input hooks can replace built-ins mid-traversal. Capture the serializer's own operations
+// at module initialization, while keeping property lookup on the input dynamic.
+const { isArray } = Array
+const { isFinite: isFiniteNumber, MAX_SAFE_INTEGER: maxSafeInteger } = Number
+const { min, trunc } = Math
+const { keys: objectKeys } = Object
+const { apply: applyFunction, get: getProperty } = Reflect
+const box = Object
+const toString = String
+const stringify = JSON.stringify
+const NativeError = Error
+const NativeMap = Map
+const NativeProxy = Proxy
+const NativeSet = Set
+const NativeTypeError = TypeError
+
+// These methods need different receivers on each call, so binding to one instance would
+// not work. Bind Function#call to each method and require the receiver as the first argument.
+/* oxlint-disable typescript/unbound-method */
+const sortKeys: (keys: string[]) => void = Function.prototype.call.bind(Array.prototype.sort)
+const getSerialized: (map: Map<string, string | undefined>, key: string) => string | undefined =
+  Function.prototype.call.bind(Map.prototype.get)
+const setSerialized: (
+  map: Map<string, string | undefined>,
+  key: string,
+  value: string | undefined,
+) => void = Function.prototype.call.bind(Map.prototype.set)
+const addAncestor: (stack: Set<object>, value: object) => void = Function.prototype.call.bind(
+  Set.prototype.add,
+)
+const deleteAncestor: (stack: Set<object>, value: object) => void = Function.prototype.call.bind(
+  Set.prototype.delete,
+)
+const hasAncestor: (stack: Set<object>, value: object) => boolean = Function.prototype.call.bind(
+  Set.prototype.has,
+)
+/* oxlint-enable typescript/unbound-method */
+
+const arrayLengthProbeStop = new NativeError(
+  'Reached the first index of the JSON array length probe',
+)
 
 function isObjectLike(value: unknown): value is object {
   return typeof value === 'object' && value !== null
@@ -20,43 +55,46 @@ function isCallable(value: unknown): value is (...arguments_: any[]) => unknown 
   return typeof value === 'function'
 }
 
-function coercePrimitiveWrapper(value: object): unknown {
-  const tag = Object.prototype.toString.call(value)
-  const constructor = (value as { constructor?: unknown }).constructor
+function serializeWithoutObjectProperties(value: bigint | object): string | undefined {
+  // Pass the already-resolved value to native JSON for boxed primitives and raw JSON.
+  // The empty property list keeps native JSON from reading ordinary object members.
+  return stringify({ toJSON: () => value }, [])
+}
 
-  if (tag === '[object Number]' && constructor !== Object) {
-    // JSON.stringify uses ToNumber for Number objects, which respects Symbol.toPrimitive.
-    return Number(value)
+function checkNativeArrayLength(length: number): void {
+  // Ask the engine whether it rejects the length before reading an element. Stop at
+  // the first element on engines that accept the length, without building a second array.
+  const probe = new NativeProxy([], {
+    get(_target, key) {
+      if (key === 'toJSON') return undefined
+      if (key === 'length') return length
+      throw arrayLengthProbeStop
+    },
+  })
+
+  try {
+    stringify(probe)
+  } catch (error) {
+    if (error === arrayLengthProbeStop) return
+    throw error
   }
 
-  if (tag === '[object String]' && constructor !== Object) {
-    // JSON.stringify uses ToString for String objects, which respects Symbol.toPrimitive.
-    // oxlint-disable-next-line typescript/no-base-to-string
-    return String(value)
-  }
-
-  if (tag === '[object Boolean]' && constructor !== Object) {
-    // JSON.stringify uses [[BooleanData]] directly for Boolean objects.
-    return Boolean.prototype.valueOf.call(value)
-  }
-
-  if (tag === '[object BigInt]' && constructor !== Object) {
-    // JSON.stringify uses [[BigIntData]] directly for BigInt objects.
-    return BigInt.prototype.valueOf.call(value)
-  }
-
-  return value
+  throw new NativeError('Array length probe did not reach the first element')
 }
 
 function serializeArray(state: SerializationState, value: any[]): string {
-  if (state.stack.has(value)) {
-    throw new TypeError('Converting circular structure to JSON')
+  if (hasAncestor(state.stack, value)) {
+    throw new NativeTypeError('Converting circular structure to JSON')
   }
 
-  state.stack.add(value)
+  addAncestor(state.stack, value)
 
   try {
-    const length = value.length >>> 0
+    const truncatedLength = trunc(value.length)
+    const length = truncatedLength > 0 ? min(truncatedLength, maxSafeInteger) : 0
+    // Above this threshold even the smallest possible output exceeds 33 million code units.
+    if (length >= 2 ** 24) checkNativeArrayLength(length)
+
     let output = '['
 
     for (let index = 0; index < length; index += 1) {
@@ -82,41 +120,41 @@ function serializeArray(state: SerializationState, value: any[]): string {
       }
 
       if (typeof element === 'string') {
-        output += JSON.stringify(element)
+        output += stringify(element)
         continue
       }
 
       if (typeof element === 'number') {
-        output += Number.isFinite(element) ? element.toString() : 'null'
+        output += isFiniteNumber(element) ? toString(element) : 'null'
         continue
       }
 
-      if (element === undefined || typeof element === 'function' || typeof element === 'symbol') {
+      if (element === undefined || typeof element === 'symbol') {
         output += 'null'
         continue
       }
 
-      output += serializeValue(state, index.toString(), element) ?? 'null'
+      output += serializeValue(state, toString(index), element) ?? 'null'
     }
 
     output += ']'
     return output
   } finally {
-    state.stack.delete(value)
+    deleteAncestor(state.stack, value)
   }
 }
 
 function serializeObject(state: SerializationState, value: Record<string, any>): string {
-  if (state.stack.has(value)) {
-    throw new TypeError('Converting circular structure to JSON')
+  if (hasAncestor(state.stack, value)) {
+    throw new NativeTypeError('Converting circular structure to JSON')
   }
 
-  state.stack.add(value)
+  addAncestor(state.stack, value)
 
   try {
     // Evaluate properties in JSON/Object.keys traversal order first, then emit in canonical order.
     // This preserves getter/toJSON side effects from visitation order while keeping deterministic output.
-    const traversalKeys = Object.keys(value)
+    const traversalKeys = objectKeys(value)
     const keyCount = traversalKeys.length
 
     if (keyCount === 0) {
@@ -130,29 +168,29 @@ function serializeObject(state: SerializationState, value: Record<string, any>):
         return '{}'
       }
 
-      return '{' + JSON.stringify(onlyKey) + ':' + serialized + '}'
+      return '{' + stringify(onlyKey) + ':' + serialized + '}'
     }
 
-    const serializedByKey = new Map<string, string | undefined>()
+    const serializedByKey = new NativeMap<string, string | undefined>()
 
     for (let index = 0; index < keyCount; index += 1) {
       const key = traversalKeys[index]
-      serializedByKey.set(key, serializeValue(state, key, value[key]))
+      setSerialized(serializedByKey, key, serializeValue(state, key, value[key]))
     }
 
-    traversalKeys.sort()
+    sortKeys(traversalKeys)
     let output = '{'
     let isFirst = true
 
     for (let index = 0; index < keyCount; index += 1) {
       const key = traversalKeys[index]
-      const serialized = serializedByKey.get(key)
+      const serialized = getSerialized(serializedByKey, key)
       if (serialized !== undefined) {
         if (!isFirst) {
           output += ','
         }
 
-        output += JSON.stringify(key)
+        output += stringify(key)
         output += ':'
         output += serialized
         isFirst = false
@@ -162,12 +200,13 @@ function serializeObject(state: SerializationState, value: Record<string, any>):
     output += '}'
     return output
   } finally {
-    state.stack.delete(value)
+    deleteAncestor(state.stack, value)
   }
 }
 
 function getValueProperty(value: bigint | object, property: string): unknown {
-  return Reflect.get(new Object(value), property)
+  // Look up properties on a boxed bigint, but pass the primitive to accessors.
+  return getProperty(box(value), property, value)
 }
 
 function serializeValue(
@@ -190,24 +229,21 @@ function serializeValue(
   }
 
   if (typeof value === 'string') {
-    return JSON.stringify(value)
+    return stringify(value)
   }
 
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? value.toString() : 'null'
+    return isFiniteNumber(value) ? toString(value) : 'null'
   }
 
-  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+  if (value === undefined || typeof value === 'symbol') {
     return undefined
   }
 
+  // Functions participate in toJSON lookup but aren't emitted as JSON objects.
   const toJSON = getValueProperty(value, 'toJSON')
   if (isCallable(toJSON)) {
-    value = toJSON.call(value, key)
-  }
-
-  if (isObjectLike(value)) {
-    value = coercePrimitiveWrapper(value)
+    value = applyFunction(toJSON, value, [key])
   }
 
   if (value === null) {
@@ -223,30 +259,24 @@ function serializeValue(
   }
 
   if (typeof value === 'string') {
-    return JSON.stringify(value)
+    return stringify(value)
   }
 
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? value.toString() : 'null'
+    return isFiniteNumber(value) ? toString(value) : 'null'
   }
 
   if (typeof value === 'bigint') {
-    throw new TypeError(BIGINT_SERIALIZE_ERROR_MESSAGE)
-  }
-
-  if (isObjectLike(value) && state.isRawJSON(value)) {
-    const rawJSON = Reflect.get(value, 'rawJSON')
-    if (typeof rawJSON === 'string') {
-      return rawJSON
-    }
+    return serializeWithoutObjectProperties(value)
   }
 
   if (isObjectLike(value)) {
-    if (Array.isArray(value)) {
+    if (isArray(value)) {
       return serializeArray(state, value)
     }
 
-    return serializeObject(state, value as Record<string, any>)
+    const serialized = serializeWithoutObjectProperties(value)
+    return serialized === '{}' ? serializeObject(state, value as Record<string, any>) : serialized
   }
 
   return undefined
@@ -260,44 +290,27 @@ function serializeValue(
  * and invocation, boxed-primitive coercion, sparse-array traversal, `Date` conversion via
  * `Date.prototype.toJSON`, and circular-structure detection.
  *
- * Non-serializable values — `undefined`, symbols, and functions — yield `undefined` rather
- * than a string. The enclosing container determines how that result propagates:
+ * Unlike `JSON.stringify`, this function throws when serialization produces no top-level
+ * JSON text. Within containers, values with no JSON representation are still omitted as
+ * object properties or serialized as `null` in arrays.
  *
- * - At root, the function returns `undefined`.
- *
- * - As an object property value, the property is omitted from output.
- *
- * - As an array element, the element is serialized as `"null"`.
- *
- * Two behaviors differ intentionally from `JSON.stringify`:
- *
- * - Object keys are emitted in lexicographic string code-unit order, equivalent to
- *   `Object.keys(obj).sort()`. Integer-like keys follow the same order rather than the
- *   numeric-first ordering that `JSON.stringify` applies.
- *
- * - Replacer and spacing parameters are not supported.
- *
- * The return type is narrowed for primitive inputs whose outcome is determined before any
- * `toJSON` call: `null`, `boolean`, `number`, and `string` inputs return `string`; `undefined`
- * and `symbol` inputs return `undefined`. Object and `bigint` inputs remain `string | undefined`
- * because their outcome depends on `toJSON` dispatch, which TypeScript cannot inspect statically.
+ * Object keys are emitted in lexicographic string code-unit order, equivalent to
+ * `Object.keys(obj).sort()`. Integer-like keys follow the same order rather than the
+ * numeric-first ordering that `JSON.stringify` applies. Replacer and spacing parameters
+ * are not supported.
  *
  * @param value - Value to serialize.
- * @returns A canonical JSON string, or `undefined` when the input has no JSON representation.
- * @throws TypeError When a `BigInt` value is encountered without `BigInt.prototype.toJSON` defined.
- * @throws TypeError When the input contains a circular object reference.
+ * @returns Canonical JSON text.
+ * @throws {@link TypeError} If serialization produces no top-level JSON text, encounters
+ * a circular reference, or encounters a `bigint` that remains after `toJSON` handling.
  */
-export function canonicalize(value: symbol | undefined): undefined
-export function canonicalize(value: boolean | number | string | null): string
-export function canonicalize(value: unknown): string | undefined
-export function canonicalize(value: unknown): string | undefined {
-  const json = JSON as JsonRawSupport
-  const state: SerializationState = {
-    stack: new Set(),
-    isRawJSON(candidate: unknown): boolean {
-      return typeof json.isRawJSON === 'function' && json.isRawJSON(candidate)
-    },
+export function canonicalize(value: unknown): string {
+  const state: SerializationState = { stack: new NativeSet() }
+
+  const output = serializeValue(state, '', value)
+  if (output === undefined) {
+    throw new NativeTypeError('Value is not JSON serializable')
   }
 
-  return serializeValue(state, '', value)
+  return output
 }

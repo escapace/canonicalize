@@ -145,7 +145,7 @@ type SerializerOutcome =
     }
   | {
       readonly kind: 'success'
-      readonly output: string | undefined
+      readonly output: string
     }
 
 const HAS_RAW_JSON_SUPPORT =
@@ -1113,7 +1113,7 @@ function buildMandatoryCases(): GeneratedCase[] {
 
 function runSerializer(
   descriptor: Descriptor,
-  serializer: (value: unknown) => string | undefined,
+  serializer: (value: unknown) => string,
 ): SerializerOutcome {
   try {
     return {
@@ -1130,7 +1130,15 @@ function runSerializer(
 }
 
 function evaluateParity(descriptor: Descriptor): string | null {
-  const jsonResult = runSerializer(descriptor, (value: unknown) => JSON.stringify(value))
+  const jsonResult = runSerializer(descriptor, (value) => {
+    // Model the WHATWG Infra rule for serialization APIs that require JSON text.
+    const output = JSON.stringify(value)
+    if (output === undefined) {
+      throw new TypeError('JSON.stringify returned undefined')
+    }
+
+    return output
+  })
   const canonicalResult = runSerializer(descriptor, canonicalize)
 
   if (jsonResult.kind !== canonicalResult.kind) {
@@ -1144,12 +1152,6 @@ function evaluateParity(descriptor: Descriptor): string | null {
   }
 
   if (jsonResult.kind === 'success' && canonicalResult.kind === 'success') {
-    if (jsonResult.output === undefined || canonicalResult.output === undefined) {
-      return jsonResult.output === canonicalResult.output
-        ? null
-        : `undefined mismatch: JSON=${String(jsonResult.output)} CANON=${String(canonicalResult.output)}`
-    }
-
     let jsonValue: unknown
     let canonicalValue: unknown
 
@@ -1172,7 +1174,7 @@ function evaluateParity(descriptor: Descriptor): string | null {
 function verifyCanonicalInvariants(descriptor: Descriptor): string | null {
   const canonicalResult = runSerializer(descriptor, canonicalize)
 
-  if (canonicalResult.kind === 'throw' || canonicalResult.output === undefined) {
+  if (canonicalResult.kind === 'throw') {
     return null
   }
 
@@ -1194,12 +1196,12 @@ function verifyCanonicalInvariants(descriptor: Descriptor): string | null {
 
   const idempotent = canonicalize(parsed)
   if (idempotent !== canonicalResult.output) {
-    return `idempotence failed: expected ${canonicalResult.output} got ${String(idempotent)}`
+    return `idempotence failed: expected ${canonicalResult.output} got ${idempotent}`
   }
 
   const deterministic = canonicalize(buildValue(descriptor))
   if (deterministic !== canonicalResult.output) {
-    return `determinism failed: expected ${canonicalResult.output} got ${String(deterministic)}`
+    return `determinism failed: expected ${canonicalResult.output} got ${deterministic}`
   }
 
   return null
