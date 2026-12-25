@@ -24,6 +24,9 @@ const sortSlots: <Text>(
 ) => void = Function.prototype.call.bind(Array.prototype.sort)
 export const matchString: (pattern: RegExp, input: string) => RegExpExecArray | null =
   Function.prototype.call.bind(RegExp.prototype.exec)
+const charCodeAt: (value: string, index: number) => number = Function.prototype.call.bind(
+  String.prototype.charCodeAt,
+)
 export const addAncestor: (stack: Set<object>, value: object) => void =
   Function.prototype.call.bind(Set.prototype.add)
 export const deleteAncestor: (stack: Set<object>, value: object) => void =
@@ -33,17 +36,25 @@ const hasAncestor: (stack: Set<object>, value: object) => boolean = Function.pro
 )
 /* oxlint-enable typescript/unbound-method */
 
-// Only printable ASCII other than quotes and backslashes can take the fast path.
-const needsNativeStringEncoding = /[^\x20\x21\x23-\x5B\x5D-\x7E]/
+// JSON escapes only control characters, quotes, backslashes, and lone surrogates. Any surrogate
+// leaves the fast path, so neither scan has to pair them.
+const needsNativeStringEncoding = /[^\x20\x21\x23-\x5B\x5D-\uD7FF\uE000-\uFFFF]/
+const maxLoopScanLength = 16
+const maxRegExpScanLength = 256
 const maxInsertionSortKeys = 12
 const ancestorSetDepth = 8
 
+/** Whether a string is known to need no escapes. `false` means native JSON must encode it. */
 export function canQuoteDirectly(value: string): boolean {
-  // A short scan avoids a native RegExp call; the RegExp is faster for longer strings.
-  if (value.length > 16) return matchString(needsNativeStringEncoding, value) === null
+  // A short scan avoids a native RegExp call; the RegExp is faster for longer strings. Beyond
+  // that, encoding natively costs less than scanning first.
+  if (value.length > maxRegExpScanLength) return false
+  if (value.length > maxLoopScanLength)
+    return matchString(needsNativeStringEncoding, value) === null
   for (let index = 0; index < value.length; index += 1) {
-    const character = value[index]
-    if (character < ' ' || character > '~' || character === '"' || character === '\\') return false
+    const unit = charCodeAt(value, index)
+    if (unit < 0x20 || unit === 0x22 || unit === 0x5c || (unit >= 0xd8_00 && unit <= 0xdf_ff))
+      return false
   }
   return true
 }
@@ -80,10 +91,6 @@ export function sortMembers<Text>(slots: Array<ObjectSlot<Text>>): void {
   if (slots.length > maxInsertionSortKeys) sortSlots(slots, compareMembers)
 }
 
-export function memberPrefix(separator: string, key: string): string {
-  return separator + quoteString(key) + ':'
-}
-
 export function emitObject(slots: Array<ObjectSlot<string>>): string {
   sortMembers(slots)
   let output = '{'
@@ -91,7 +98,7 @@ export function emitObject(slots: Array<ObjectSlot<string>>): string {
   for (let index = 0; index < slots.length; index += 1) {
     const { key, value } = serializedMember(slots[index])
     if (value !== undefined) {
-      output += memberPrefix(separator, key) + value
+      output += separator + quoteString(key) + ':' + value
       separator = ','
     }
   }

@@ -236,6 +236,8 @@ describe('strict descriptor reads', () => {
     const targets: Array<readonly [object, string]> = [
       ...methods.map((key) => [Array.prototype, key] as const),
       [RegExp.prototype, 'exec'],
+      [String.prototype, 'charCodeAt'],
+      [String.prototype, 'isWellFormed'],
     ]
     const originals = targets.map(([target, key]) => ({
       descriptor: Object.getOwnPropertyDescriptor(target, key),
@@ -285,6 +287,41 @@ describe('strict descriptor reads', () => {
     }
     expect(refusal).toBeInstanceOf(CanonicalizeStrictError)
     expect(refusal).toMatchObject({ code: 'not-finite', path: ['root', 0, 'x'] })
+  })
+
+  it('does not mistake an inherited descriptor value for an own one', () => {
+    // Descriptors inherit from Object.prototype, so an accessor can appear to have a value.
+    const { prototype } = Object
+    const inputs: object[] = [
+      Object.defineProperty({}, 'x', { enumerable: true, get: () => 1 }),
+      Object.defineProperty({}, 'x', { enumerable: true, get: undefined, set: undefined }),
+      Object.defineProperty([0], '0', { enumerable: true, get: () => 1 }),
+    ]
+    const outcomes: unknown[] = []
+    try {
+      Object.defineProperty(prototype, 'value', { configurable: true, value: 'inherited' })
+      for (const input of inputs) {
+        try {
+          outcomes.push(canonicalizeStrict(input))
+        } catch (error) {
+          outcomes.push(error)
+        }
+      }
+    } finally {
+      Reflect.deleteProperty(prototype, 'value')
+    }
+    expect(outcomes).toEqual([
+      expect.objectContaining({ code: 'accessor', path: ['x'] }),
+      expect.objectContaining({ code: 'accessor', path: ['x'] }),
+      expect.objectContaining({ code: 'accessor', path: [0] }),
+    ])
+  })
+
+  it('checks each name before reading its descriptor', () => {
+    const lone = '\uD800'
+    const reads: string[] = []
+    expectRefusal(observe({ a: 1, [lone]: 2, z: 3 }, reads), 'lone-surrogate', [lone])
+    expect(reads).toEqual(['prototype', 'keys', 'descriptor:a'])
   })
 
   it('ignores hooks added to Object.prototype and Array.prototype', () => {

@@ -4,8 +4,8 @@ import {
   checkAncestors,
   deleteAncestor,
   matchString,
-  memberPrefix,
   type ObjectSlot,
+  pendingKey,
   recordMember,
   serializedMember,
   sortMembers,
@@ -57,9 +57,15 @@ const join: (parts: string[], separator: string) => string =
 const reverse: (path: PropertyKey[]) => void = /* @__PURE__ */ Function.prototype.call.bind(
   Array.prototype.reverse,
 )
+const nativeIsWellFormed: (() => boolean) | undefined = String.prototype.isWellFormed
 /* oxlint-enable typescript/unbound-method */
 
 const loneSurrogate = /\p{Surrogate}/u
+// ES2024 runtimes check this natively, several times faster than the RegExp.
+const isWellFormed: (value: string) => boolean =
+  nativeIsWellFormed === undefined
+    ? (value) => matchString(loneSurrogate, value) === null
+    : /* @__PURE__ */ Function.prototype.call.bind(nativeIsWellFormed)
 const messages: Record<CanonicalizeStrictErrorCode, string> = {
   'accessor': 'Expected a data property',
   'array-hole': 'Expected an own array element',
@@ -123,6 +129,8 @@ interface ArrayFrame extends FrameBase {
 
 interface ObjectFrame extends FrameBase {
   readonly kind: 'object'
+  /** The member prefix, or undefined if native string encoding is deferred. */
+  name: string | undefined
   readonly slots: Array<ObjectSlot<Text>>
 }
 
@@ -181,21 +189,19 @@ function serialize(input: unknown, limits: Limits): Text {
       if (text !== undefined) {
         if (frame.kind === 'array') appendArrayItem(frame, text)
         else {
-          recordMember(frame.slots, frame.index, text)
+          const name = frame.name ?? encodeName(pendingKey(frame.slots[frame.index]))
+          recordMember(frame.slots, frame.index, appendText(name, '', text))
           frame.index += 1
         }
       }
 
-      if (frame.kind === 'array') {
-        const child = readArrayRun(frame, limits.safeIntegers)
-        if (child !== undefined) {
-          key = frame.index
-          value = child
-          continue traversal
-        }
-      } else if (frame.index < frame.slots.length) {
-        key = objectKey(frame)
-        value = readMember(frame, key)
+      const child: object | undefined =
+        frame.kind === 'array'
+          ? readArrayRun(frame, limits.safeIntegers)
+          : readObjectRun(frame, limits.safeIntegers)
+      if (child !== undefined) {
+        key = frame.kind === 'array' ? frame.index : pendingKey(frame.slots[frame.index])
+        value = child
         continue traversal
       }
       text = finishContainer(frame)
@@ -226,6 +232,27 @@ function readArrayRun(frame: ArrayFrame, safeIntegers: boolean): object | undefi
   }
   frame.index = index
   frame.output = output
+  return undefined
+}
+
+function readObjectRun(frame: ObjectFrame, safeIntegers: boolean): object | undefined {
+  const { slots } = frame
+  while (frame.index < slots.length) {
+    const key = slots[frame.index]
+    if (typeof key === 'symbol') fail('hidden-property', frame, key)
+    if (typeof key !== 'string') throw new NativeError('Expected an unread object key')
+    // Check the name before reading the descriptor, but defer any encoding that can
+    // exceed the runtime's string length limit until the member has been accepted.
+    const name = checkedName(key, frame)
+    const child = readMember(frame, key)
+    if (typeof child === 'object' && child !== null) {
+      frame.name = name
+      return child
+    }
+    const text = serializePrimitive(child, safeIntegers, frame, key)
+    recordMember(slots, frame.index, appendText(name ?? encodeName(key), '', text))
+    frame.index += 1
+  }
   return undefined
 }
 
@@ -270,20 +297,12 @@ function openContainer(
     }
   }
 
-  if ((prototype !== objectPrototype && prototype !== null) || isRawJSON?.(value) === true) {
+  // Native raw JSON is always a frozen object with a null prototype.
+  if (prototype === null ? isRawJSON?.(value) === true : prototype !== objectPrototype)
     fail('not-plain', parent, key)
-  }
   const slots = ownKeys(value)
   spendNodes(limits, slots.length * 2, parent, key)
-  return { depth, index: 0, key, kind: 'object', parent, slots, value }
-}
-
-function objectKey(frame: ObjectFrame): string {
-  const key = frame.slots[frame.index]
-  if (typeof key === 'symbol') fail('hidden-property', frame, key)
-  if (typeof key !== 'string') throw new NativeError('Expected an unread object key')
-  checkString(key, frame, key)
-  return key
+  return { depth, index: 0, key, kind: 'object', name: undefined, parent, slots, value }
 }
 
 function readMember(frame: Frame, key: number | string): unknown {
@@ -301,9 +320,9 @@ function finishContainer(frame: Frame): Text {
     sortMembers(slots)
     let output: Text = '{'
     for (let index = 0; index < slots.length; index += 1) {
-      const { key, value } = serializedMember(slots[index])
+      const { value } = serializedMember(slots[index])
       if (value === undefined) throw new NativeError('Missing serialized strict member')
-      output = appendText(output, memberPrefix(index === 0 ? '' : ',', key), value)
+      output = appendText(output, index === 0 ? '' : ',', value)
     }
     return appendText(output, '', '}')
   }
@@ -329,8 +348,7 @@ function serializePrimitive(
 ): string {
   if (value === null) return 'null'
   if (typeof value === 'boolean') return value ? 'true' : 'false'
-  if (typeof value === 'string')
-    return checkString(value, frame, key) ? '"' + value + '"' : stringify(value)
+  if (typeof value === 'string') return quote(value, frame, key)
   if (typeof value === 'number') {
     if (!isFiniteNumber(value)) fail('not-finite', frame, key)
     if (safeIntegers && !isSafeInteger(value)) fail('not-safe-integer', frame, key)
@@ -339,14 +357,27 @@ function serializePrimitive(
   return fail('unsupported-type', frame, key)
 }
 
-function checkString(
+function quote(value: string, frame: Frame | undefined, key: PropertyKey | undefined): string {
+  return canQuoteDirectly(value) ? '"' + value + '"' : encodeString(value, frame, key)
+}
+
+function checkedName(key: string, frame: Frame): string | undefined {
+  if (canQuoteDirectly(key)) return '"' + key + '":'
+  if (!isWellFormed(key)) fail('lone-surrogate', frame, key)
+  return undefined
+}
+
+function encodeName(key: string): string {
+  return stringify(key) + ':'
+}
+
+function encodeString(
   value: string,
   frame: Frame | undefined,
   key: PropertyKey | undefined,
-): boolean {
-  const direct = canQuoteDirectly(value)
-  if (!direct && matchString(loneSurrogate, value) !== null) fail('lone-surrogate', frame, key)
-  return direct
+): string {
+  if (!isWellFormed(value)) fail('lone-surrogate', frame, key)
+  return stringify(value)
 }
 
 function spendNodes(
@@ -422,8 +453,14 @@ function appendText(output: Text, prefix: string, text: Text): Text {
   }
   // A large child stays a fragment; it is not copied again at every ancestor.
   const parts = typeof output === 'string' ? privateArray<Text>([output]) : output
-  if (typeof text === 'string') parts[parts.length] = prefix + text
-  else {
+  if (typeof text === 'string') {
+    // Keep filling the last fragment, so that small items do not each become one.
+    const last = parts.length - 1
+    const tail = parts[last]
+    if (typeof tail === 'string' && tail.length + prefix.length + text.length <= inlineTextLimit)
+      parts[last] = tail + prefix + text
+    else parts[parts.length] = prefix + text
+  } else {
     if (prefix !== '') parts[parts.length] = prefix
     parts[parts.length] = text
   }

@@ -1,5 +1,5 @@
 import vm from 'node:vm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { canonicalize, canonicalizeStrict, CanonicalizeStrictError } from './index.ts'
 import { expectRefusal } from './test-support/expect-strict-refusal.ts'
@@ -65,6 +65,68 @@ describe('accepted strict JSON', () => {
     testText({ [characters]: characters }, `{"${characters}":"${characters}"}`)
   })
 
+  // Strings are scanned or encoded differently depending on their length.
+  it.each([0, 7, 40, 400])(
+    'agrees with native JSON on every UTF-16 code unit next to %i others',
+    (padding) => {
+      const mismatches: number[] = []
+      for (let unit = 0; unit <= 0xff_ff; unit += 1) {
+        const text = 'a'.repeat(padding) + String.fromCodePoint(unit)
+        const native = JSON.stringify(text)
+        if (canonicalize(text) !== native) mismatches.push(unit)
+        let strict: string | undefined
+        try {
+          strict = canonicalizeStrict(text)
+        } catch (error) {
+          if (!(error instanceof CanonicalizeStrictError) || error.code !== 'lone-surrogate')
+            throw error
+        }
+        const surrogate = unit >= 0xd8_00 && unit <= 0xdf_ff
+        if (strict !== (surrogate ? undefined : native)) mismatches.push(unit)
+      }
+      expect(mismatches).toEqual([])
+    },
+  )
+
+  it('keeps the order of small and large items once the output is split into fragments', () => {
+    const long = 'x'.repeat(9000)
+    // Integer-like names list in ascending order, but '10' sorts before '9' in the output.
+    const input = Array.from({ length: 6000 }, (_, index) => {
+      if (index % 1500 === 7) return long
+      if (index % 1000 === 9) return { 10: long, 9: [long, index] }
+      return index % 5 === 0 ? [index] : index
+    })
+    const items = input.map((item, index) =>
+      index % 1000 === 9 && index % 1500 !== 7
+        ? `{"10":"${long}","9":["${long}",${index}]}`
+        : JSON.stringify(item),
+    )
+    testText({ input }, `{"input":[${items.join(',')}]}`)
+  })
+
+  it('checks surrogates the same way without String.prototype.isWellFormed', async () => {
+    const { prototype } = String
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, 'isWellFormed')
+    vi.resetModules()
+    let fallback: typeof import('./index.ts')
+    try {
+      Reflect.deleteProperty(prototype, 'isWellFormed')
+      fallback = await import('./index.ts')
+    } finally {
+      if (descriptor !== undefined) Object.defineProperty(prototype, 'isWellFormed', descriptor)
+    }
+    expect(fallback.canonicalizeStrict).not.toBe(canonicalizeStrict)
+    for (const padding of ['', 'a'.repeat(40), 'a'.repeat(400)]) {
+      const valid = `${padding}\uD83D\uDE00`
+      expect(fallback.canonicalizeStrict({ [valid]: valid })).toBe(`{"${valid}":"${valid}"}`)
+      for (const lone of ['\uD83D', '\uDE00', '\uDE00\uD83D']) {
+        expect(() => fallback.canonicalizeStrict([padding + lone])).toThrow(
+          expect.objectContaining({ code: 'lone-surrogate', path: [0] }),
+        )
+      }
+    }
+  })
+
   it('writes frozen containers with ordinary and null prototypes', () => {
     const record = Object.setPrototypeOf({ 10: [], 2: {} }, null) as unknown
     testText(Object.freeze([Object.freeze(record), Object.freeze({})]), '[{"10":[],"2":{}},{}]')
@@ -105,6 +167,49 @@ describe('accepted strict JSON', () => {
 })
 
 describe('strict refusals', () => {
+  it('checks the descriptor and value before escaping an object name', async () => {
+    const key = '\nname that simulates exceeding the output limit'
+    const sizeError = new RangeError('Output is too large')
+    const descriptorError = new Error('Descriptor trap failed')
+    const stringify = JSON.stringify
+    const descriptor = Object.getOwnPropertyDescriptor(JSON, 'stringify')
+    if (descriptor === undefined) throw new Error('Missing JSON.stringify descriptor')
+    vi.resetModules()
+    let serialize: typeof canonicalizeStrict
+    try {
+      Object.defineProperty(JSON, 'stringify', {
+        ...descriptor,
+        value(value: unknown) {
+          // Simulate the runtime limit without allocating a huge key or output string.
+          if (value === key) throw sizeError
+          return stringify(value)
+        },
+      })
+      const imported = await import('./index.ts')
+      serialize = imported.canonicalizeStrict
+    } finally {
+      Object.defineProperty(JSON, 'stringify', descriptor)
+    }
+
+    const proxy = new Proxy(
+      { [key]: 1 },
+      {
+        getOwnPropertyDescriptor() {
+          throw descriptorError
+        },
+      },
+    )
+    expect(() => serialize(proxy)).toThrow(descriptorError)
+    expect(() => serialize({ [key]: Number.NaN })).toThrow(
+      expect.objectContaining({ code: 'not-finite', path: [key] }),
+    )
+    expect(() => serialize({ [key]: [Number.NaN] })).toThrow(
+      expect.objectContaining({ code: 'not-finite', path: [key, 0] }),
+    )
+    expect(() => serialize({ [key]: 1 })).toThrow(sizeError)
+    expect(() => serialize({ [key]: [1] })).toThrow(sizeError)
+  })
+
   it('refuses each unsupported type at root and in a container', () => {
     for (const value of [undefined, () => 1, Symbol('value'), 1n]) {
       expectRefusal(value, 'unsupported-type', [])
