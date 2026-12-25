@@ -1,6 +1,11 @@
 # @escapace/canonicalize
 
-Serializes JavaScript values to canonical JSON text or throws if serialization fails. Object keys are sorted in lexicographic string code-unit order, like `Object.keys(obj).sort()`.
+Serializes JavaScript values to canonical JSON text. Both serializers sort object keys in UTF-16
+code-unit order, like `Object.keys(obj).sort()`.
+
+- Use `canonicalize` when you want `JSON.stringify` conversions, such as turning a `Date` into text.
+- Use `canonicalizeStrict` when the text identifies a value. It rejects data that JSON cannot
+  represent without converting or omitting it.
 
 ## Install
 
@@ -107,6 +112,66 @@ canonicalize(value)
 
 If the runtime supports `JSON.rawJSON`, `canonicalize` preserves the text of native raw JSON values, including number spellings such as `1.2300`. An ordinary object with a `rawJSON` property is still serialized as an object.
 
+## `canonicalizeStrict`
+
+```ts
+import { canonicalizeStrict } from '@escapace/canonicalize'
+
+canonicalizeStrict({ b: 2, a: [1, null] }, { maxDepth: 2, maxNodes: 7 })
+// '{"a":[1,null],"b":2}'
+
+canonicalizeStrict({ a: [1, NaN] })
+// CanonicalizeStrictError: code 'not-finite', path ['a', 1]
+```
+
+Strict mode accepts JSON primitives and plain arrays and objects. It does not call getters or
+`toJSON`. It reads each property through its descriptor and writes the value it checked. Proxy
+traps can still run; their exceptions propagate unchanged.
+
+### Options
+
+| Option     | Default    | Effect                                                                                                |
+| ---------- | ---------- | ----------------------------------------------------------------------------------------------------- |
+| `numbers`  | `'finite'` | Accepts finite numbers. Set `'safe-integer'` to reject fractions and integers outside the safe range. |
+| `maxDepth` | `Infinity` | Limits nested arrays and objects, counting the root container as one. `0` permits only primitives.    |
+| `maxNodes` | `Infinity` | Counts each value and each object property name, including repeated occurrences.                      |
+
+Both limits accept non-negative safe integers or `Infinity`. Pass an options object with
+`Object.prototype` from the current realm or with a `null` prototype. Specify limits as own data
+properties. Invalid options throw a plain `TypeError` before the input is read.
+
+Set `maxNodes` when accepting inputs with shared containers or proxies. A proxy can report a
+large virtual array even if its target is small. This limit counts nodes, not string lengths,
+and does not limit the work a proxy trap can do. An unrepresentable output throws a
+`RangeError`, not a `CanonicalizeStrictError`.
+
+### Errors
+
+Data refusals throw `CanonicalizeStrictError`, a subclass of `TypeError`. Its `path` contains
+property names, numeric array indices, or a refused symbol key. An empty path means the input
+itself. Compare `code` rather than relying on `instanceof` when multiple copies of the package
+may be loaded.
+
+| Code               | Reason                                                                           |
+| ------------------ | -------------------------------------------------------------------------------- |
+| `accessor`         | An enumerable property or element has a getter or setter.                        |
+| `array-hole`       | An index below the array length has no own element.                              |
+| `array-property`   | An array has a key other than `length` or an index below its length.             |
+| `circular`         | A container reappears on the active path.                                        |
+| `hidden-property`  | An object has a symbol key, or a required property is missing or non-enumerable. |
+| `lone-surrogate`   | A string value or a property name contains an unpaired surrogate.                |
+| `max-depth`        | Entering the container would exceed the nesting limit.                           |
+| `max-nodes`        | The input or the container's members would exceed the node limit.                |
+| `not-finite`       | A number is `NaN` or infinite.                                                   |
+| `not-plain`        | A container has an unsupported prototype or array length, or is native raw JSON. |
+| `not-safe-integer` | A finite number is not a safe integer under the `'safe-integer'` option.         |
+| `unsupported-type` | A value is `undefined`, a function, a symbol, or a `bigint`.                     |
+
+If the input starts as JSON text, detect duplicate names while parsing; `JSON.parse` silently
+keeps the last one. Copy plain data from another realm with `structuredClone` in your own realm
+before serializing it. Cloning does not make intrinsically unsupported values such as `Date`
+into plain JSON data. If you need strict I-JSON, also check for Unicode noncharacters.
+
 ## Migrating from earlier versions
 
 If a missing input is expected, handle it before calling `canonicalize`. For example, replace
@@ -122,7 +187,7 @@ serialization.
 
 # API
 
-## function canonicalize [↗](src/index.ts#L265 'canonicalize')
+## function canonicalize [↗](src/canonicalize.ts 'canonicalize')
 
 Converts a value to a canonical JSON string with object keys in lexicographic order.
 

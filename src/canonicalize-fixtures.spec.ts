@@ -1,8 +1,8 @@
 /* oxlint-disable perfectionist/sort-objects */
 
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
-import { canonicalize } from './index.ts'
+import { canonicalize, canonicalizeStrict } from './index.ts'
 
 const encodeUtf8 = (value: string) => new TextEncoder().encode(value)
 
@@ -77,20 +77,29 @@ const fixtures = {
   },
 } as const
 
-it.each(Object.entries(fixtures))('fixture-%s-matches-expected-canonical-output', (_, fixture) => {
-  const input: unknown =
-    'input' in fixture ? fixture.input : JSON.parse(decodeBase66(fixture.inputBase66))
+describe.each([
+  { name: 'canonicalize', serialize: canonicalize },
+  { name: 'canonicalizeStrict', serialize: canonicalizeStrict },
+])('$name', ({ serialize }) => {
+  it.each(Object.entries(fixtures))(
+    'fixture-%s-matches-expected-canonical-output',
+    (_, fixture) => {
+      const input: unknown =
+        'input' in fixture ? fixture.input : JSON.parse(decodeBase66(fixture.inputBase66))
 
-  const expected = 'expected' in fixture ? fixture.expected : decodeBase66(fixture.expectedBase66)
-  const expectedHex =
-    'expectedHex' in fixture
-      ? fixture.expectedHex
-      : decodeBase66(fixture.expectedHexBase66).replaceAll(/\s+/g, '')
+      const expected =
+        'expected' in fixture ? fixture.expected : decodeBase66(fixture.expectedBase66)
+      const expectedHex =
+        'expectedHex' in fixture
+          ? fixture.expectedHex
+          : decodeBase66(fixture.expectedHexBase66).replaceAll(/\s+/g, '')
 
-  const output = canonicalize(input)
+      const output = serialize(input)
 
-  expect(output).toEqual(expected)
+      expect(output).toEqual(expected)
 
-  const hexSource = fixture.useUtf8BytesForHex ? encodeUtf8(output) : output
-  expect(toHex(hexSource)).toEqual(expectedHex)
+      const hexSource = fixture.useUtf8BytesForHex ? encodeUtf8(output) : output
+      expect(toHex(hexSource)).toEqual(expectedHex)
+    },
+  )
 })

@@ -1,6 +1,7 @@
+import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
-import { canonicalize } from '../src/index.ts'
+import { canonicalize, canonicalizeStrict } from '../src/index.ts'
 
 type SafeJson = boolean | number | string | SafeJson[] | { [key: string]: SafeJson } | null
 
@@ -111,23 +112,52 @@ function runSerializer(
 
 const randomSeed = Math.floor(Math.random() * 4_294_967_296)
 const benchmarkSeed = Number.parseInt(process.env.BENCH_SEED ?? `${randomSeed}`, 10)
-const inputs = generateInputs(3000, Number.isFinite(benchmarkSeed) ? benchmarkSeed : randomSeed)
+const workloads = {
+  'arrays of 400 short strings': Array.from({ length: 20 }, (_, list) =>
+    Array.from({ length: 400 }, (_, index) => `word-${list + index}`),
+  ),
+  'deep nesting': Array.from({ length: 16 }, (_, index) => {
+    let value: SafeJson = index
+    for (let level = 0; level < 350; level += 1) value = level % 2 === 0 ? { value } : [value]
+    return value
+  }),
+  'lists of records': Array.from({ length: 16 }, (_, list) =>
+    Array.from({ length: 80 }, (_, index) => {
+      const value = list + index
+      return { id: value, tags: ['active', 'verified'], word: `record-${value}` }
+    }),
+  ),
+  'mixed shallow values': generateInputs(
+    3000,
+    Number.isFinite(benchmarkSeed) ? benchmarkSeed : randomSeed,
+  ),
+  'small objects': Array.from({ length: 800 }, (_, index) => ({
+    parity: index % 2 === 0,
+    word: `record-${index}`,
+    z: index,
+  })),
+  'wide objects': Array.from({ length: 15 }, (_, index) =>
+    Object.fromEntries(Array.from({ length: 240 }, (_, key) => [`key-${239 - key}`, index + key])),
+  ),
+} satisfies Record<string, SafeJson[]>
 
-// Keep generation and safety checks out of benchmark timing.
-for (const input of inputs) {
-  JSON.stringify(input)
-  canonicalize(input)
+for (const [workload, inputs] of Object.entries(workloads)) {
+  test(`canonicalize performance: ${workload}`, async ({ bench }) => {
+    let sink = 0
+    // Generate and check the same inputs for both modes outside the timed runs.
+    for (const input of inputs) assert.equal(canonicalizeStrict(input), canonicalize(input))
+
+    await bench.compare(
+      bench('JSON.stringify', () => {
+        sink ^= runSerializer(JSON.stringify, inputs)
+      }),
+      bench('canonicalize', () => {
+        sink ^= runSerializer(canonicalize, inputs)
+      }),
+      bench('canonicalizeStrict', () => {
+        sink ^= runSerializer(canonicalizeStrict, inputs)
+      }),
+    )
+    assert(Number.isSafeInteger(sink))
+  })
 }
-
-let _sink = 0
-
-test('canonicalize performance', async ({ bench }) => {
-  await bench.compare(
-    bench('JSON.stringify', () => {
-      _sink ^= runSerializer((value) => JSON.stringify(value), inputs)
-    }),
-    bench('canonicalize (src/index.ts)', () => {
-      _sink ^= runSerializer(canonicalize, inputs)
-    }),
-  )
-})

@@ -25,6 +25,8 @@ export default defineConfig({
   test: {
     benchmark: { include: ['perf/**/+([a-zA-Z0-9-])?(.node).bench.?(c|m)[jt]s?(x)'] },
     environment: 'node',
+    // Measure native ESM imports, not Vitest's per-call export getter wrappers.
+    experimental: { viteModuleRunner: false },
     name: projectName,
     testTimeout: 30_000,
   },

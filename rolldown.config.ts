@@ -21,6 +21,9 @@ const neutralBuild = {
     cleanDir: true,
     dir: 'lib/neutral',
     format: 'esm',
+    // Keep the two entry implementations separate so downstream bundles can omit either one.
+    preserveModules: true,
+    preserveModulesRoot: 'src',
     sourcemap: true,
     sourcemapExcludeSources: true,
   },
